@@ -46,6 +46,19 @@ interface AdminUser extends UserInfo {
   created_at: string;
 }
 
+interface StorageInfo {
+  backend: 'kv' | 'r2' | 'none';
+  imageCount: number;
+  artworkImages: number;
+  usedBytes: number;
+  limitBytes: number;
+  limitLabel: string;
+  percent: number;
+  status: 'ok' | 'warning' | 'critical';
+  checkedAt: string;
+  note: string;
+}
+
 const base = import.meta.env.BASE_URL;
 const api = (path: string) => `${base}api/${path}`;
 
@@ -53,6 +66,8 @@ let me: UserInfo | null = null;
 let artists: Artist[] = [];
 let artworks: ArtworkRecord[] = [];
 let adminUsers: AdminUser[] = [];
+let storage: StorageInfo | null = null;
+let storageError = '';
 let editingId: string | null = null;
 let statusMessage = '';
 let inviteLink = '';
@@ -97,7 +112,37 @@ async function refresh(): Promise<void> {
   if (me?.role === 'admin') {
     const data = await apiJson<{ users: AdminUser[] }>('admin/users');
     adminUsers = data.users;
+    await refreshStorage();
   }
+}
+
+/** Storage gauge is admin-only and must never block the rest of the panel. */
+async function refreshStorage(): Promise<void> {
+  try {
+    storage = await apiJson<StorageInfo>('admin/storage');
+    storageError = '';
+  } catch (error) {
+    storage = null;
+    storageError = error instanceof Error ? error.message : 'Storage check failed.';
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 'B';
+  for (const next of units) {
+    value /= 1024;
+    unit = next;
+    if (value < 1024) break;
+  }
+  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${unit}`;
+}
+
+function formatPercent(percent: number): string {
+  if (percent > 0 && percent < 0.01) return '<0.01%';
+  return `${percent.toFixed(percent < 10 ? 2 : 1)}%`;
 }
 
 async function boot(): Promise<void> {
@@ -128,6 +173,7 @@ function render(): void {
     logout.addEventListener('click', async () => {
       await apiFetch('auth/logout', { method: 'POST' }).catch(() => undefined);
       me = null;
+      storage = null;
       editingId = null;
       render();
     });
@@ -146,7 +192,7 @@ function render(): void {
   if (!me && inviteToken) main.append(acceptInviteCard(inviteToken));
   else if (!me) main.append(loginCard());
   else {
-    if (me.role === 'admin') main.append(artistsCard(), usersCard());
+    if (me.role === 'admin') main.append(storageCard(), artistsCard(), usersCard());
     else main.append(myRoomCard());
     main.append(artworkFormCard(), artworksCard());
   }
@@ -294,6 +340,73 @@ function myRoomCard(): HTMLElement {
     render();
   });
   card.append(form);
+  return card;
+}
+
+function storageCard(): HTMLElement {
+  const card = el('section', undefined, 'card storage-card');
+  const heading = el('div', undefined, 'storage-heading');
+  heading.append(el('h2', 'Image storage'));
+  const refreshButton = el('button', 'Refresh');
+  refreshButton.addEventListener('click', async () => {
+    refreshButton.disabled = true;
+    await refreshStorage();
+    render();
+  });
+  heading.append(refreshButton);
+  card.append(heading);
+
+  if (!storage) {
+    card.append(el('p', storageError ? `Could not check storage: ${storageError}` : 'Checking storage…', 'muted'));
+    return card;
+  }
+
+  const backendName = storage.backend === 'r2' ? 'Cloudflare R2' : storage.backend === 'kv' ? 'Cloudflare Workers KV' : 'No storage bound';
+  const summary = el('div', undefined, 'storage-summary');
+  summary.append(
+    el('strong', `${formatBytes(storage.usedBytes)} of ${formatBytes(storage.limitBytes)}`, 'storage-used'),
+    el('span', `${formatPercent(storage.percent)} used · ${backendName}`, `storage-status ${storage.status}`),
+  );
+  card.append(summary);
+
+  const bar = el('div', undefined, 'storage-bar');
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-valuenow', String(Math.min(100, storage.percent)));
+  bar.setAttribute('aria-label', `Image storage ${formatPercent(storage.percent)} used`);
+  const fill = el('span', undefined, `storage-fill ${storage.status}`);
+  fill.style.width = `${Math.min(100, storage.percent)}%`;
+  if (storage.usedBytes > 0) fill.style.minWidth = '3px';
+  bar.append(fill);
+  card.append(bar);
+
+  const checked = new Date(storage.checkedAt);
+  card.append(
+    el(
+      'p',
+      `${storage.imageCount} uploaded painting image${storage.imageCount === 1 ? '' : 's'} · ${storage.limitLabel} · checked ${Number.isNaN(checked.getTime()) ? storage.checkedAt : checked.toLocaleString()}`,
+      'muted small',
+    ),
+  );
+
+  if (storage.status === 'ok') {
+    card.append(el('p', 'You are well within the limit. Nothing to do.', 'small'));
+  } else if (storage.backend === 'kv') {
+    card.append(
+      el(
+        'p',
+        storage.status === 'critical'
+          ? 'Storage is almost full. Enable R2 in the Cloudflare dashboard now, then ask Naiam to connect the bucket — uploads move to R2 and this gauge gets much more room.'
+          : 'Storage is filling up. Plan to enable R2 in the Cloudflare dashboard soon, then ask Naiam to connect the bucket before uploads start failing.',
+        'small storage-warning-text',
+      ),
+    );
+  } else {
+    card.append(el('p', 'Storage is filling up. Review large uploads or plan a higher storage tier before it fills.', 'small storage-warning-text'));
+  }
+
+  card.append(el('p', storage.note, 'muted small'));
   return card;
 }
 

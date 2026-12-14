@@ -37,14 +37,31 @@ interface D1Database {
 }
 interface KVNamespace {
   get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>;
-  getWithMetadata(key: string, type: 'arrayBuffer'): Promise<{ value: ArrayBuffer | null; metadata: { contentType?: string } | null }>;
+  getWithMetadata(
+    key: string,
+    type: 'arrayBuffer',
+  ): Promise<{ value: ArrayBuffer | null; metadata: { contentType?: string; size?: string } | null }>;
   put(key: string, value: ArrayBuffer, options?: { metadata?: Record<string, string> }): Promise<void>;
   delete(key: string): Promise<void>;
+  list(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
+    keys: { name: string; metadata?: { contentType?: string; size?: string } | null }[];
+    list_complete: boolean;
+    cursor?: string;
+  }>;
 }
 interface R2Bucket {
   get(key: string): Promise<{ body: ReadableStream; httpMetadata?: { contentType?: string } } | null>;
-  put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  put(
+    key: string,
+    value: ArrayBuffer,
+    options?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> },
+  ): Promise<unknown>;
   delete(key: string): Promise<void>;
+  list(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
+    objects: { key: string; size: number }[];
+    truncated: boolean;
+    cursor?: string;
+  }>;
 }
 interface Env {
   DB: D1Database;
@@ -217,12 +234,98 @@ async function loginRateLimited(env: Env, email: string, ip: string): Promise<bo
 // ---------------------------------------------------------------- storage
 
 async function storeImage(env: Env, key: string, bytes: ArrayBuffer, contentType: string): Promise<void> {
+  // Record the byte size in metadata so the admin storage gauge can sum
+  // usage from a KV list call instead of downloading every image.
+  const size = String(bytes.byteLength);
   if (env.IMAGES) {
-    await env.IMAGES.put(key, bytes, { httpMetadata: { contentType } });
+    await env.IMAGES.put(key, bytes, { httpMetadata: { contentType }, customMetadata: { size } });
     return;
   }
   if (!env.IMAGES_KV) throw new Error('No image storage binding configured');
-  await env.IMAGES_KV.put(key, bytes, { metadata: { contentType } });
+  await env.IMAGES_KV.put(key, bytes, { metadata: { contentType, size } });
+}
+
+/**
+ * Reference limits for the admin storage gauge. Workers KV includes
+ * 1 GB of stored data on both the free and paid plans (paid adds
+ * per-GB overage), so 1 GB is the point where cost starts. R2's free
+ * tier includes 10 GB. Demo paintings are static site assets and are
+ * never counted here — only images uploaded through the admin.
+ */
+const KV_REFERENCE_LIMIT_BYTES = 1_000_000_000;
+const R2_REFERENCE_LIMIT_BYTES = 10_000_000_000;
+
+async function kvUsage(env: Env): Promise<{ count: number; bytes: number }> {
+  if (!env.IMAGES_KV) return { count: 0, bytes: 0 };
+  let count = 0;
+  let bytes = 0;
+  let cursor: string | undefined;
+  const missingSize: string[] = [];
+  do {
+    const page = await env.IMAGES_KV.list({ prefix: 'artworks/', cursor, limit: 1000 });
+    for (const key of page.keys) {
+      count++;
+      const size = Number(key.metadata?.size);
+      if (Number.isFinite(size) && size > 0) bytes += size;
+      else missingSize.push(key.name);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  // Objects uploaded before sizes were recorded in metadata: measure
+  // them directly, in small batches. At the current scale this is a
+  // handful of images; new uploads always carry metadata.
+  for (let i = 0; i < missingSize.length; i += 20) {
+    const batch = await Promise.all(missingSize.slice(i, i + 20).map((key) => env.IMAGES_KV!.get(key, 'arrayBuffer')));
+    for (const value of batch) if (value) bytes += value.byteLength;
+  }
+  return { count, bytes };
+}
+
+async function r2Usage(env: Env): Promise<{ count: number; bytes: number }> {
+  if (!env.IMAGES) return { count: 0, bytes: 0 };
+  let count = 0;
+  let bytes = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await env.IMAGES.list({ prefix: 'artworks/', cursor, limit: 1000 });
+    for (const object of page.objects) {
+      count++;
+      bytes += object.size;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return { count, bytes };
+}
+
+async function storageUsage(env: Env): Promise<Response> {
+  const backend = env.IMAGES ? 'r2' : env.IMAGES_KV ? 'kv' : 'none';
+  // Count both stores when both are bound: after an R2 migration the
+  // older KV objects still occupy KV until they are cleaned up.
+  const [kv, r2] = await Promise.all([kvUsage(env), r2Usage(env)]);
+  const count = kv.count + r2.count;
+  const bytes = kv.bytes + r2.bytes;
+  const limitBytes = backend === 'r2' ? R2_REFERENCE_LIMIT_BYTES : KV_REFERENCE_LIMIT_BYTES;
+  const percent = limitBytes > 0 ? (bytes / limitBytes) * 100 : 0;
+  const status = percent >= 90 ? 'critical' : percent >= 70 ? 'warning' : 'ok';
+  const uploaded = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM artworks WHERE image_key IS NOT NULL',
+  ).first<{ n: number }>();
+  return json({
+    backend,
+    imageCount: count,
+    artworkImages: uploaded?.n ?? 0,
+    usedBytes: bytes,
+    limitBytes,
+    limitLabel:
+      backend === 'r2'
+        ? 'R2 free-tier reference (10 GB included)'
+        : 'Workers KV free-tier reference (1 GB included; paid plan adds per-GB overage)',
+    percent: Math.round(percent * 10_000) / 10_000,
+    status,
+    breakdown: { kv, r2 },
+    checkedAt: nowIso(),
+    note: 'Counts only painting images uploaded through the admin. Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
+  });
 }
 async function deleteImage(env: Env, key: string | null): Promise<void> {
   if (!key) return;
@@ -587,7 +690,11 @@ export async function onRequest(context: Context): Promise<Response> {
       return json({ ok: true, artwork: { id: artworkId, image: imageKey ? `/api/images/${imageKey}` : imageUrl } });
     }
 
-    // ---- admin: users & invites ---------------------------------------
+    // ---- admin: storage gauge + users & invites ------------------------
+    if (method === 'GET' && path === '/api/admin/storage') {
+      if (!isAdmin) return fail(403, 'admin only');
+      return storageUsage(env);
+    }
     if (method === 'GET' && path === '/api/admin/users') {
       if (!isAdmin) return fail(403, 'admin only');
       const users = await env.DB.prepare(

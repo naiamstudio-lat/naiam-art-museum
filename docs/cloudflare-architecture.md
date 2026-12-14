@@ -65,6 +65,7 @@ DELETE /api/artists/:id          admin: room + its paintings + images
 POST   /api/artworks             multipart: fields + image file or https URL
 PATCH  /api/artworks/:id         admin, or owning artist (image replace cleans up)
 DELETE /api/artworks/:id         admin, or owning artist (image deleted too)
+GET    /api/admin/storage        admin: image storage usage vs reference limit
 GET    /api/admin/users          admin: users + pending invites
 POST   /api/admin/invites        admin: create one-time invite link
 PATCH  /api/admin/users/:id      admin: assign room / disable / enable
@@ -74,6 +75,19 @@ DELETE /api/admin/users/:id      admin: delete account (room stays)
 Uploads are validated server-side: JPEG/PNG/WebP/AVIF/GIF by magic bytes
 (not the client-declared type), max 8 MB, stored under
 `artworks/<artistId>/<uuid>.<ext>` and served with immutable caching.
+Each upload records its byte size in storage metadata.
+
+**Storage gauge (admin-only):** `/admin` shows an "Image storage" card
+backed by `GET /api/admin/storage` (401 unauthenticated, 403 for
+artists). It counts only painting images uploaded through the admin —
+demo paintings are static site assets — and reports count, bytes used,
+percent and status (`ok` < 70%, `warning` ≥ 70%, `critical` ≥ 90%)
+against a reference limit: 1 GB for Workers KV (included on free and
+paid plans; paid adds per-GB overage) or 10 GB once R2 is bound. Sizes
+come from object metadata; older objects without metadata are measured
+directly. Daily KV operation quotas (free: 100k reads, 1k
+writes/deletes/lists per day) are **not** measured in the panel. At
+warning/critical on KV, the card tells the admin to enable R2.
 
 ## Front-end wiring
 
