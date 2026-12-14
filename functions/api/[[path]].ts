@@ -683,13 +683,22 @@ export async function onRequest(context: Context): Promise<Response> {
           return fail(404, 'image not found');
         }
       }
+      // A key no artwork/artist references anymore (photo removed or
+      // replaced) must not keep serving from storage by direct URL.
+      if (!owner) return fail(404, 'image not found');
+      // Artist profile photos are small and can be removed/hidden at any
+      // time: never let a shared cache keep serving them afterwards.
+      // Artwork images keep immutable caching (keys change on replace).
+      const imageCacheControl = key.startsWith('artists/')
+        ? 'no-store'
+        : 'public, max-age=31536000, immutable';
       if (env.IMAGES) {
         const object = await env.IMAGES.get(key);
         if (object) {
           return new Response(object.body, {
             headers: {
               'content-type': object.httpMetadata?.contentType ?? 'application/octet-stream',
-              'cache-control': 'public, max-age=31536000, immutable',
+              'cache-control': imageCacheControl,
             },
           });
         }
@@ -700,7 +709,7 @@ export async function onRequest(context: Context): Promise<Response> {
           return new Response(value, {
             headers: {
               'content-type': metadata?.contentType ?? 'application/octet-stream',
-              'cache-control': 'public, max-age=31536000, immutable',
+              'cache-control': imageCacheControl,
             },
           });
         }
