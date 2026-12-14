@@ -61,7 +61,7 @@ export interface Strings {
     about: string;
   };
   aim: { tourNear: string; tourFar: string; viewNear: string };
-  hint: { title: string; help: string };
+  hint: { title: string; help: string; escBefore: string; escAfter: string };
   tour: {
     label: string;
     tooFar: string;

@@ -69,6 +69,8 @@ export const en: Strings = {
   hint: {
     title: 'Click to continue your visit',
     help: 'The <span class="hint__key">?</span> button at the top right reopens the instructions',
+    escBefore: 'Press',
+    escAfter: 'to exit the immersive view',
   },
   tour: {
     label: 'Audio guide',

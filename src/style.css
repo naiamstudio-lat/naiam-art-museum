@@ -2182,3 +2182,43 @@ button.pill[aria-pressed='true']:hover {
   .card { left: auto; right: calc(0.5rem + env(safe-area-inset-right)); }
   .card__image { max-height: 30dvh; }
 }
+
+/* --- Esc hint while pointer lock (immersive view) is active, desktop --- */
+.esc-hint {
+  position: absolute;
+  left: 50%;
+  top: calc(4.4rem + env(safe-area-inset-top));
+  z-index: 16;
+  transform: translate(-50%, -0.35rem);
+  padding: 0.42rem 0.9rem;
+  border: 1px solid rgb(167 139 250 / 0.4);
+  border-radius: 999px;
+  background: rgb(10 12 18 / 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #f3efe8;
+  font-size: 0.85rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.45s ease, transform 0.45s ease;
+}
+.esc-hint.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+.esc-hint kbd {
+  display: inline-block;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid rgb(255 255 255 / 0.35);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.1);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+@media (pointer: coarse) {
+  .esc-hint { display: none; }
+}

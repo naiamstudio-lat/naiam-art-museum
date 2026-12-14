@@ -70,6 +70,8 @@ export const es: Strings = {
   hint: {
     title: 'Hacé click para seguir la visita',
     help: 'El botón <span class="hint__key">?</span> arriba a la derecha reabre las instrucciones',
+    escBefore: 'Presioná',
+    escAfter: 'para salir de la vista inmersiva',
   },
   tour: {
     label: 'Audioguía',

@@ -87,6 +87,24 @@ header.innerHTML = `
   </nav>`;
 header.querySelector('.naiam-header__actions')!.append(createLanguageToggle());
 container.append(header);
+
+// Desktop immersive hint: once pointer lock engages, briefly remind the
+// visitor that Esc exits. Fades out on its own; never blocks clicks and
+// never shows on touch devices.
+const escHint = document.createElement('div');
+escHint.className = 'esc-hint';
+escHint.setAttribute('aria-hidden', 'true');
+container.append(escHint);
+let escHintTimer: number | undefined;
+document.addEventListener('pointerlockchange', () => {
+  window.clearTimeout(escHintTimer);
+  const locked = document.pointerLockElement !== null;
+  const finePointer = window.matchMedia('(pointer: fine)').matches;
+  escHint.classList.toggle('is-visible', locked && finePointer);
+  if (locked && finePointer) {
+    escHintTimer = window.setTimeout(() => escHint.classList.remove('is-visible'), 4000);
+  }
+});
 const headerRoom = header.querySelector<HTMLElement>('.naiam-header__room')!;
 
 const loading = document.createElement('div');
@@ -154,6 +172,7 @@ function renderChrome(): void {
   header.querySelector('[data-action="artists"]')!.textContent = text.nav.artists;
   header.querySelector('[data-action="panel"]')!.textContent = text.nav.access;
   header.querySelector('[data-action="help"]')!.setAttribute('aria-label', text.nav.help);
+  escHint.innerHTML = `${text.hint.escBefore} <kbd>Esc</kbd> ${text.hint.escAfter}`;
   const loadingText = loading.querySelector('p');
   if (loadingText) loadingText.textContent = text.nav.entering;
   const helpCard = help.querySelector('.naiam-help__card')!;
