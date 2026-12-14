@@ -1,4 +1,7 @@
 /** Sotto questa frazione della corsa il joystick è considerato fermo, per evitare derive involontarie. */
+import { onLanguageChange } from '../i18n/language';
+import { t } from '../i18n/strings';
+
 const DEAD_ZONE = 0.12;
 
 /** Joystick virtuale per muoversi dal touch screen. */
@@ -6,8 +9,13 @@ export class Joystick {
   /** Direzione corrente, con componenti tra -1 e 1: x verso destra, y in avanti. */
   readonly value = { x: 0, y: 0 };
 
+  /** Called once the visitor first pushes the joystick far enough to walk. */
+  onFirstMove: (() => void) | null = null;
+
   private readonly element: HTMLDivElement;
   private readonly knob: HTMLDivElement;
+  private readonly label: HTMLDivElement;
+  private hasMoved = false;
   private pointerId: number | null = null;
 
   constructor(parent: HTMLElement) {
@@ -16,7 +24,23 @@ export class Joystick {
     this.element.hidden = true;
     this.knob = document.createElement('div');
     this.knob.className = 'joystick__knob';
-    this.element.append(this.knob);
+    // Direction chevrons + a "Walk" label make the affordance obvious
+    // before first use; both fade away once the visitor walks.
+    for (const direction of ['up', 'down', 'left', 'right'] as const) {
+      const chevron = document.createElement('span');
+      chevron.className = `joystick__chevron joystick__chevron--${direction}`;
+      chevron.setAttribute('aria-hidden', 'true');
+      this.element.append(chevron);
+    }
+    this.label = document.createElement('div');
+    this.label.className = 'joystick__label';
+    const renderLabel = (): void => {
+      this.label.textContent = t().onboarding.walkLabel;
+      this.element.setAttribute('aria-label', t().onboarding.walk);
+    };
+    renderLabel();
+    onLanguageChange(renderLabel);
+    this.element.append(this.knob, this.label);
     parent.append(this.element);
 
     this.element.addEventListener('pointerdown', this.onPointerDown);
@@ -62,6 +86,11 @@ export class Joystick {
     const scale = magnitude < DEAD_ZONE ? 0 : (magnitude - DEAD_ZONE) / (1 - DEAD_ZONE) / magnitude;
     this.value.x = (dx / maxDistance) * scale;
     this.value.y = (-dy / maxDistance) * scale;
+    if (!this.hasMoved && magnitude > 0.35) {
+      this.hasMoved = true;
+      this.element.classList.add('is-used');
+      this.onFirstMove?.();
+    }
   }
 
   private reset(): void {

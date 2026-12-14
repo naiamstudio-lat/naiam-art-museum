@@ -52,6 +52,11 @@ export class PlayerControls {
    */
   onTap: ((pointer: THREE.Vector2) => boolean) | null = null;
 
+  /** Called once the visitor first pushes the touch joystick far enough to walk. */
+  set onJoystickFirstMove(fn: (() => void) | null) {
+    this.joystick.onFirstMove = fn;
+  }
+
   private isEnabled = true;
 
   private readonly camera: THREE.Camera;

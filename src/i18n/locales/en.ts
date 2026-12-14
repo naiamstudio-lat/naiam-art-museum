@@ -69,6 +69,14 @@ export const en: Strings = {
     tourFar: 'Move closer for the audio guide',
     viewNear: 'Click for details',
   },
+  onboarding: {
+    walkLabel: 'Walk',
+    walk: 'Hold your finger on the circle and move it to walk',
+    look: 'Drag on the rest of the screen to look around',
+    tapArtwork: 'Tap an artwork to see its details',
+    dismiss: 'Got it',
+    label: 'How to walk and look around the museum',
+  },
   hint: {
     title: 'Click to continue your visit',
     help: 'The <span class="hint__key">?</span> button at the top right reopens the instructions',

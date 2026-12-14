@@ -64,6 +64,15 @@ export interface Strings {
     about: string;
   };
   aim: { tourNear: string; tourFar: string; viewNear: string };
+  /** First-visit touch onboarding overlay (mobile walk/look gestures). */
+  onboarding: {
+    walkLabel: string;
+    walk: string;
+    look: string;
+    tapArtwork: string;
+    dismiss: string;
+    label: string;
+  };
   hint: { title: string; help: string; escBefore: string; escAfter: string };
   tour: {
     label: string;

@@ -70,6 +70,14 @@ export const es: Strings = {
     tourFar: 'Acercate para escuchar la audioguía',
     viewNear: 'Click para ver la ficha',
   },
+  onboarding: {
+    walkLabel: 'Caminar',
+    walk: 'Mantené el dedo en el círculo y movelo para caminar',
+    look: 'Arrastrá en el resto de la pantalla para mirar',
+    tapArtwork: 'Tocá una obra para ver su ficha',
+    dismiss: 'Entendido',
+    label: 'Cómo caminar y mirar en el museo',
+  },
   hint: {
     title: 'Hacé click para seguir la visita',
     help: 'El botón <span class="hint__key">?</span> arriba a la derecha reabre las instrucciones',

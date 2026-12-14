@@ -24,6 +24,7 @@ import { AimHint, type AimTarget } from './ui/AimHint';
 import { ArtworkCard } from './ui/ArtworkCard';
 import { createControlsHint } from './ui/ControlsHint';
 import { Minimap } from './ui/Minimap';
+import { isTouchDevice, MobileOnboarding } from './ui/MobileOnboarding';
 import { RoomMap } from './ui/RoomMap';
 import { Toast } from './ui/Toast';
 import { ArtworkViewer } from './viewer/ArtworkViewer';
@@ -64,6 +65,11 @@ const rooms = new RoomManager({
 
 const controls = new PlayerControls(museum.camera, museum.renderer.domElement, rooms.colliders, settings.player);
 museum.onUpdate((delta) => controls.update(delta));
+
+// First-visit touch onboarding (walk joystick + drag to look). The
+// first successful joystick push dismisses it for good.
+const mobileOnboarding = new MobileOnboarding(container);
+controls.onJoystickFirstMove = () => mobileOnboarding.dismiss();
 
 let catalog: Artwork[] = [];
 let artistRooms: ArtistRoom[] = [];
@@ -141,7 +147,11 @@ const setHelp = (open: boolean) => {
   help.hidden = !open;
   controls.enabled = !open;
 };
-header.querySelector('[data-action="help"]')!.addEventListener('click', () => setHelp(true));
+header.querySelector('[data-action="help"]')!.addEventListener('click', () => {
+  // On touch, ? reopens the gesture onboarding; on desktop, the help card.
+  if (isTouchDevice()) mobileOnboarding.show();
+  else setHelp(true);
+});
 help.querySelector('[data-action="close-help"]')!.addEventListener('click', () => setHelp(false));
 help.addEventListener('click', (event) => { if (event.target === help) setHelp(false); });
 
@@ -253,6 +263,7 @@ async function createMuseum(): Promise<void> {
 
   await rooms.enter(() => {});
   loading.remove();
+  mobileOnboarding.maybeShow();
   const room = rooms.current;
   if (room) announceRoom(room, rooms.rooms.length);
 }
