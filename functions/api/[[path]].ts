@@ -231,7 +231,8 @@ async function startSession(env: Env, userId: string): Promise<string> {
 }
 
 /**
- * Hosts that serve this museum. The public subdomain is proxied to the
+ * Hosts that serve this museum. Primary: vanguardiart.com (direct Pages
+ * custom domain). The legacy subdomain is proxied to the
  * Pages origin by the vanguardiart-proxy Worker, so inside Pages the
  * request URL host is naiam-art-museum.pages.dev while the browser's
  * Origin is vanguardiart.naiamstudio.com. Comparing Origin only against
@@ -239,7 +240,12 @@ async function startSession(env: Env, userId: string): Promise<string> {
  * subdomain. Accept an Origin on any of our own hosts instead; the
  * custom-header requirement and SameSite=Lax session cookie stay.
  */
-const OWN_HOSTS = new Set(['vanguardiart.naiamstudio.com', 'naiam-art-museum.pages.dev']);
+const OWN_HOSTS = new Set([
+  'vanguardiart.com',
+  'www.vanguardiart.com',
+  'vanguardiart.naiamstudio.com',
+  'naiam-art-museum.pages.dev',
+]);
 
 /** CSRF guard for mutations: own-host Origin (when sent) + custom header. */
 function csrfOk(request: Request): boolean {
@@ -265,7 +271,11 @@ function publicOrigin(request: Request): string {
     .trim()
     .split(':')[0]
     .toLowerCase();
-  if (OWN_HOSTS.has(forwarded)) return `https://${forwarded}`;
+  const host = new URL(request.url).hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1') return new URL(request.url).origin;
+  // Primary domain since 2026-12-14: new invite links always use
+  // vanguardiart.com, whichever own host the admin is browsing.
+  if (OWN_HOSTS.has(forwarded) || OWN_HOSTS.has(host)) return 'https://vanguardiart.com';
   return new URL(request.url).origin;
 }
 

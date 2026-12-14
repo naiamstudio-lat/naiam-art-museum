@@ -4,11 +4,17 @@ Goal: real multi-user museum where an **admin assigns one room per artist**,
 each **artist manages only their own paintings**, and **visitors enter
 directly, read-only**. Everything on Cloudflare, as requested.
 
-Status: **live** at **https://vanguardiart.naiamstudio.com/** — Ethan named
-the 3D museum technology **Vanguardiart** on 2026-12-14 and approved the
-subdomain. The Pages origin https://naiam-art-museum.pages.dev/ (panel at
-`/panel`, API under `/api/*`) keeps working as fallback; canonical/OG URLs
-point to the subdomain.
+Status: **live** at **https://vanguardiart.com/** — Ethan bought the domain
+(IONOS) on 2026-12-14, delegated nameservers to Cloudflare
+(`alaric.ns.cloudflare.com` / `dina.ns.cloudflare.com`), and the zone
+activated the same day. Apex + www are direct Pages custom domains on
+project `naiam-art-museum` (this domain is not banned, no Worker proxy
+needed); canonical/OG/hreflang and new invite links point to
+vanguardiart.com. The legacy subdomain
+https://vanguardiart.naiamstudio.com/ (Worker proxy, below) and the Pages
+origin https://naiam-art-museum.pages.dev/ (panel at `/panel`, API under
+`/api/*`) keep working; redirecting the subdomain to the new domain is
+Ethan's pending decision.
 
 ## Subdomain serving (Worker proxy pattern)
 
@@ -36,8 +42,8 @@ abarthmad-client.naiamstudio.com:
   subdomain is `vanguardiart.naiamstudio.com`, so an Origin-vs-URL-host
   comparison rejected every mutation incl. login ("csrf check failed").
   The API now accepts an `Origin` on any of our own hosts
-  (`vanguardiart.naiamstudio.com`, `naiam-art-museum.pages.dev`,
-  localhost) plus the custom-header requirement; foreign origins are
+  (`vanguardiart.com`, `www.vanguardiart.com`,
+  `vanguardiart.naiamstudio.com`, `naiam-art-museum.pages.dev`, localhost) plus the custom-header requirement; foreign origins are
   still rejected.
 - If the banned-domain appeal succeeds, the hostname can attach directly
   to Pages and this Worker/DNS workaround can be retired.
@@ -65,7 +71,7 @@ abarthmad-client.naiamstudio.com:
 | **D1** | database `naiam-art-museum` (`5a668e7f-7d6e-4689-b5ec-61f9dfc70b5e`) | `users`, `artists` (rooms), `artworks`, `sessions`, `invites`, `login_attempts`. Schema in `db/schema.sql`, demo seed in `db/seed.sql` (8 artist rooms, 35 public-domain works). |
 | **Workers KV** | namespace `naiam-art-museum-images` (`70704270587347a9bee9838097f5ff3d`), binding `IMAGES_KV` | Painting uploads **for now** (see R2 note below). |
 | **R2** | bucket `naiam-art-museum-artworks` — **not created yet** | Intended home for painting uploads. Creation failed with API error `10042: Please enable R2 through the Cloudflare Dashboard.` Ethan must enable R2 once in the dashboard (may ask for a payment method; free tier covers this scale). Then create the bucket and add the `IMAGES` r2 binding (commented in `wrangler.toml`); the API prefers R2 automatically and still reads older KV objects, so no migration is needed. |
-| **Turnstile** | widget `Vanguardiart panel` (managed; domains `vanguardiart.naiamstudio.com`, `naiam-art-museum.pages.dev`, `localhost`) | Anti brute-force captcha on `/panel` sign-in and invite acceptance. Site key is public (`TURNSTILE_SITE_KEY` in `wrangler.toml` `[vars]`, served via `GET /api/config`; plain-text dashboard vars get reset by git deploys, so it must live in wrangler config); secret key lives only as the encrypted `TURNSTILE_SECRET_KEY` Pages env var (production + preview) — never in this repo. |
+| **Turnstile** | widget `Vanguardiart panel` (managed; domains `vanguardiart.com`, `www.vanguardiart.com`, `vanguardiart.naiamstudio.com`, `naiam-art-museum.pages.dev`, `localhost`) | Anti brute-force captcha on `/panel` sign-in and invite acceptance. Site key is public (`TURNSTILE_SITE_KEY` in `wrangler.toml` `[vars]`, served via `GET /api/config`; plain-text dashboard vars get reset by git deploys, so it must live in wrangler config); secret key lives only as the encrypted `TURNSTILE_SECRET_KEY` Pages env var (production + preview) — never in this repo. |
 | **Auth** | email + password in the API (see below) | **Cloudflare Access is not enabled** on the account (`access.api.error.not_enabled`), so it was not faked. Access can later be layered in front of `/panel` as an extra gate once Ethan enables Zero Trust and picks a team domain/plan. |
 
 Bindings are declared in `wrangler.toml` (no secrets in the repo) and set
