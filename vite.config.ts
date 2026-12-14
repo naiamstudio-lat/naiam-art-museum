@@ -1,0 +1,19 @@
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vite';
+
+const root = dirname(fileURLToPath(import.meta.url));
+
+export default defineConfig({
+  // Relative paths: the same build works on Cloudflare Pages (root),
+  // GitHub Pages (/<repo>/) and any preview subpath.
+  base: './',
+  build: {
+    rollupOptions: {
+      input: {
+        museum: resolve(root, 'index.html'),
+        admin: resolve(root, 'admin.html'),
+      },
+    },
+  },
+});

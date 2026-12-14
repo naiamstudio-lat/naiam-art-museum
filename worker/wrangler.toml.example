@@ -1,0 +1,18 @@
+# Copy to wrangler.toml and fill in real resource ids when provisioning.
+# Nothing here is deployed by the preview build.
+name = "naiam-art-museum-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "naiam-art-museum"
+database_id = "<created with: wrangler d1 create naiam-art-museum>"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "naiam-art-museum-images"
+
+[vars]
+ACCESS_TEAM_DOMAIN = "<team>.cloudflareaccess.com"
+ACCESS_AUD = "<Access application AUD tag>"
