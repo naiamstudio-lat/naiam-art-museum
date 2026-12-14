@@ -65,7 +65,7 @@ abarthmad-client.naiamstudio.com:
 | **D1** | database `naiam-art-museum` (`5a668e7f-7d6e-4689-b5ec-61f9dfc70b5e`) | `users`, `artists` (rooms), `artworks`, `sessions`, `invites`, `login_attempts`. Schema in `db/schema.sql`, demo seed in `db/seed.sql` (8 artist rooms, 35 public-domain works). |
 | **Workers KV** | namespace `naiam-art-museum-images` (`70704270587347a9bee9838097f5ff3d`), binding `IMAGES_KV` | Painting uploads **for now** (see R2 note below). |
 | **R2** | bucket `naiam-art-museum-artworks` — **not created yet** | Intended home for painting uploads. Creation failed with API error `10042: Please enable R2 through the Cloudflare Dashboard.` Ethan must enable R2 once in the dashboard (may ask for a payment method; free tier covers this scale). Then create the bucket and add the `IMAGES` r2 binding (commented in `wrangler.toml`); the API prefers R2 automatically and still reads older KV objects, so no migration is needed. |
-| **Turnstile** | widget `Vanguardiart panel` (managed; domains `vanguardiart.naiamstudio.com`, `naiam-art-museum.pages.dev`, `localhost`) | Anti brute-force captcha on `/panel` sign-in and invite acceptance. Site key is public (`TURNSTILE_SITE_KEY` plain-text Pages env var, served via `GET /api/config`); secret key lives only as the encrypted `TURNSTILE_SECRET_KEY` Pages env var (production + preview) — never in this repo. |
+| **Turnstile** | widget `Vanguardiart panel` (managed; domains `vanguardiart.naiamstudio.com`, `naiam-art-museum.pages.dev`, `localhost`) | Anti brute-force captcha on `/panel` sign-in and invite acceptance. Site key is public (`TURNSTILE_SITE_KEY` in `wrangler.toml` `[vars]`, served via `GET /api/config`; plain-text dashboard vars get reset by git deploys, so it must live in wrangler config); secret key lives only as the encrypted `TURNSTILE_SECRET_KEY` Pages env var (production + preview) — never in this repo. |
 | **Auth** | email + password in the API (see below) | **Cloudflare Access is not enabled** on the account (`access.api.error.not_enabled`), so it was not faked. Access can later be layered in front of `/panel` as an extra gate once Ethan enables Zero Trust and picks a team domain/plan. |
 
 Bindings are declared in `wrangler.toml` (no secrets in the repo) and set
@@ -91,10 +91,10 @@ on the Pages project for both production and preview environments.
   `public/_headers` and allows `challenges.cloudflare.com`.
 - Turnstile rotation: create a new widget (or rotate the secret in the
   Cloudflare dashboard → Turnstile → `Vanguardiart panel`), then update
-  `TURNSTILE_SECRET_KEY` (secret_text) and, if the site key changed,
-  `TURNSTILE_SITE_KEY` (plain_text) in the Pages project
+  `TURNSTILE_SECRET_KEY` (secret_text) in the Pages project
   `naiam-art-museum` environment variables for **both** production and
-  preview, and redeploy. Existing sessions are unaffected.
+  preview; if the site key changed, update `TURNSTILE_SITE_KEY` in
+  `wrangler.toml` `[vars]` + `[env.preview.vars]` and redeploy. Existing sessions are unaffected.
 - `admin`: create/delete artist rooms, invite users, assign rooms,
   edit any artwork, delete/disable users.
 - `artist`: read/write only artworks where `artworks.artist_id` equals

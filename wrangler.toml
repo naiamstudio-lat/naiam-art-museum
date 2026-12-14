@@ -22,3 +22,14 @@ database_id = "5a668e7f-7d6e-4689-b5ec-61f9dfc70b5e"
 [[kv_namespaces]]
 binding = "IMAGES_KV"
 id = "70704270587347a9bee9838097f5ff3d"
+
+# Cloudflare Turnstile site key (public by design; served to the panel
+# via GET /api/config). Plain-text vars must live here: a git deploy
+# resets dashboard plain-text vars to the wrangler config. The secret
+# key is NOT here — it is the encrypted TURNSTILE_SECRET_KEY Pages env
+# var (secret_text), set via API/dashboard for production + preview.
+[vars]
+TURNSTILE_SITE_KEY = "0x4AAAAAAGvcC9VG-LiTq9F0"
+
+[env.preview.vars]
+TURNSTILE_SITE_KEY = "0x4AAAAAAGvcC9VG-LiTq9F0"
