@@ -133,6 +133,14 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, classN
   return node;
 }
 
+function previewRoomLink(artistId: string): HTMLAnchorElement {
+  const link = el('a', t().admin.previewRoom, 'button');
+  link.href = `${base}?preview=${encodeURIComponent(artistId)}`;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  return link;
+}
+
 function artistName(id: string): string {
   return artists.find((artist) => artist.id === id)?.name ?? id;
 }
@@ -143,7 +151,7 @@ function visibleArtworks(): ArtworkRecord[] {
 }
 
 async function refresh(): Promise<void> {
-  const catalog = await apiJson<{ artists: Artist[]; artworks: ArtworkRecord[] }>('catalog');
+  const catalog = await apiJson<{ artists: Artist[]; artworks: ArtworkRecord[] }>('catalog?scope=panel');
   artists = catalog.artists;
   artworks = catalog.artworks;
   if (me?.role === 'admin') {
@@ -380,6 +388,7 @@ function myRoomCard(): HTMLElement {
       mine.isPublished ? 'room-status published' : 'room-status hidden-room',
     ),
   );
+  card.append(previewRoomLink(mine.id));
   if (myLimits) {
     card.append(
       el(
@@ -597,6 +606,7 @@ function artistsCard(): HTMLElement {
       el('strong', artist.name),
       statusBadge,
       togglePublish,
+      previewRoomLink(artist.id),
       el('p', artist.bio, 'muted small'),
       el(
         'p',

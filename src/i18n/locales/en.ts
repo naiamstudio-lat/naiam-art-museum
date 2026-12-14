@@ -13,6 +13,9 @@ export const en: Strings = {
     help: 'How to visit',
     entering: 'Entering the museum…',
     loadError: 'The museum could not load. Please try again later.',
+    emptyMuseum: 'No rooms are published yet. Please come back soon.',
+    previewHidden: 'Preview — hidden room (not visible to the public)',
+    previewRoom: 'Room preview',
   },
   help: {
     title: 'How to visit',
@@ -182,5 +185,6 @@ export const en: Strings = {
     roomHiddenNote: 'Hidden — not published yet. Visitors cannot see this room yet.',
     newRoomHiddenNote: 'New rooms start hidden: visitors will not see this room until you publish it with the Publish room button.',
     roomStatusSaved: (name, published) => published ? `Room of ${name} is now published.` : `Room of ${name} is now hidden from visitors.`,
+    previewRoom: 'Preview',
   },
 };

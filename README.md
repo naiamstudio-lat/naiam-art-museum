@@ -39,10 +39,13 @@ yet; links expire in 14 days and work once).
 
 The museum loads its catalog live from `GET /api/catalog` (D1 metadata,
 uploaded images served from `/api/images/*`), so paintings hung by
-artists appear immediately. The bundled seed catalog
+artists appear immediately. Only published rooms are shown, whoever is
+signed in; hidden rooms preview explicitly from the panel
+(`?preview=<roomId>`, badged). The bundled seed catalog
 (`src/data/artworks.json`, 8 demo artist rooms, 35 public-domain
-artworks, images in `public/artworks/`) remains as an automatic fallback
-if the API is unreachable, and as the D1 seed source (`db/seed.sql`).
+artworks, images in `public/artworks/`) remains only as the D1 seed
+source (`db/seed.sql`) — never as a runtime fallback, so hidden rooms
+cannot reappear.
 No dependency on the upstream Sanity CMS.
 
 ## Run locally

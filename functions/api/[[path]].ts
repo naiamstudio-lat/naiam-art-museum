@@ -561,21 +561,46 @@ function artworkToCatalog(row: ArtworkRow): Record<string, unknown> {
   };
 }
 
-async function catalog(env: Env, viewer: User | null): Promise<Response> {
+async function catalog(
+  env: Env,
+  viewer: User | null,
+  options: { scope?: string | null; preview?: string | null } = {},
+): Promise<Response> {
   const artists = await env.DB.prepare(
     'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published FROM artists ORDER BY sort_order, name',
   ).all<ArtistRow>();
   const global = await globalLimits(env);
   const artworks = await env.DB.prepare('SELECT * FROM artworks ORDER BY sort_order, title').all<ArtworkRow>();
-  // Publication gate: visitors only see published rooms. The admin sees
-  // every room (to curate/publish); an artist additionally sees their
-  // own room while it is still hidden, never another artist's hidden room.
-  const visibleRoom = (a: ArtistRow): boolean =>
-    a.is_published === 1 || viewer?.role === 'admin' || (viewer !== null && viewer.artist_id === a.id);
-  const visibleArtists = artists.results.filter(visibleRoom);
+  // Publication gate. The museum experience (default catalog) ALWAYS
+  // shows published rooms only, even when the admin/artist is signed in
+  // in the same browser — otherwise toggling a room hidden would look
+  // broken to the admin testing it. Hidden rooms are visible only via
+  // two explicit, authenticated paths:
+  //   ?scope=panel       panel data (admin: all; artist: published + own)
+  //   ?preview=<roomId>  single-room museum preview (admin or owner)
+  let visibleArtists: ArtistRow[];
+  let previewMeta: { preview: true; roomId: string; isPublished: boolean } | undefined;
+  if (options.preview) {
+    if (!viewer) return fail(401, 'sign in to preview this room');
+    const room = artists.results.find((a) => a.id === options.preview);
+    if (!room) return fail(404, 'room not found');
+    if (viewer.role !== 'admin' && viewer.artist_id !== room.id) {
+      return fail(403, 'room publication is managed by Vanguardiart');
+    }
+    visibleArtists = [room];
+    previewMeta = { preview: true, roomId: room.id, isPublished: room.is_published === 1 };
+  } else if (options.scope === 'panel') {
+    if (!viewer) return fail(401, 'sign in required');
+    visibleArtists = artists.results.filter(
+      (a) => a.is_published === 1 || viewer.role === 'admin' || viewer.artist_id === a.id,
+    );
+  } else {
+    visibleArtists = artists.results.filter((a) => a.is_published === 1);
+  }
   const visibleIds = new Set(visibleArtists.map((a) => a.id));
   return json(
     {
+      ...(previewMeta ?? {}),
       artists: visibleArtists.map((a) => ({
         id: a.id, name: a.name, bio: a.bio, color: a.color, wall: a.wall,
         // Effective limits (override or global) so the artist panel can
@@ -588,9 +613,8 @@ async function catalog(env: Env, viewer: User | null): Promise<Response> {
       artworks: artworks.results.filter((w) => visibleIds.has(w.artist_id)).map(artworkToCatalog),
     },
     200,
-    viewer
-      ? { 'cache-control': 'private, no-store', vary: 'Cookie' }
-      : { 'cache-control': 'public, max-age=60', vary: 'Cookie' },
+    // Never cache: publish/hide toggles must reflect on the next reload.
+    { 'cache-control': 'no-store', vary: 'Cookie' },
   );
 }
 
@@ -617,7 +641,12 @@ export async function onRequest(context: Context): Promise<Response> {
         suggestedLocale: country && SPANISH_SPEAKING_COUNTRIES.has(country) ? 'es' : 'en',
       });
     }
-    if (method === 'GET' && path === '/api/catalog') return catalog(env, await currentUser(request, env));
+    if (method === 'GET' && path === '/api/catalog') {
+      return catalog(env, await currentUser(request, env), {
+        scope: url.searchParams.get('scope'),
+        preview: url.searchParams.get('preview'),
+      });
+    }
     if (method === 'GET' && path === '/api/health') {
       const row = await env.DB.prepare('SELECT COUNT(*) AS artists FROM artists WHERE is_published = 1').first<{ artists: number }>();
       return json({ ok: true, artists: row?.artists ?? 0, storage: env.IMAGES ? 'r2' : env.IMAGES_KV ? 'kv' : 'none' });

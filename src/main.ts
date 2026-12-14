@@ -107,6 +107,14 @@ document.addEventListener('pointerlockchange', () => {
 });
 const headerRoom = header.querySelector<HTMLElement>('.naiam-header__room')!;
 
+// Explicit hidden-room preview (?preview=<roomId> from the panel) is
+// always badged, so it can never be mistaken for the public museum.
+const previewBadge = document.createElement('div');
+previewBadge.className = 'preview-badge';
+previewBadge.hidden = true;
+container.append(previewBadge);
+let previewState: { roomId: string; isPublished: boolean } | undefined;
+
 const loading = document.createElement('div');
 loading.className = 'naiam-loading';
 loading.innerHTML = `<img src="${import.meta.env.BASE_URL}naiam-logo.png" alt="" /><p></p>`;
@@ -173,6 +181,10 @@ function renderChrome(): void {
   header.querySelector('[data-action="panel"]')!.textContent = text.nav.access;
   header.querySelector('[data-action="help"]')!.setAttribute('aria-label', text.nav.help);
   escHint.innerHTML = `${text.hint.escBefore} <kbd>Esc</kbd> ${text.hint.escAfter}`;
+  previewBadge.hidden = !previewState;
+  if (previewState) {
+    previewBadge.textContent = previewState.isPublished ? text.nav.previewRoom : text.nav.previewHidden;
+  }
   const loadingText = loading.querySelector('p');
   if (loadingText) loadingText.textContent = text.nav.entering;
   const helpCard = help.querySelector('.naiam-help__card')!;
@@ -355,12 +367,19 @@ document.addEventListener('keydown', (event) => {
 
 museum.start();
 
-// Live catalog from the Cloudflare API (D1 + R2/KV), bundled seed as
-// fallback: build the artist rooms and enter immediately, no start gate.
+// Live catalog from the Cloudflare API: published rooms only (whoever is
+// signed in), or one explicit preview room. No seed fallback — an empty
+// published set shows an honest empty state instead of hidden rooms.
 loadCatalog()
-  .then(({ artists, artworks }) => {
+  .then(({ artists, artworks, preview }) => {
     artistRooms = artists;
     catalog = artworks;
+    previewState = preview;
+    renderChrome();
+    if (artists.length === 0 || artworks.length === 0) {
+      loading.innerHTML = `<p>${t().nav.emptyMuseum}</p>`;
+      return undefined;
+    }
     return createMuseum();
   })
   .catch((error: unknown) => {

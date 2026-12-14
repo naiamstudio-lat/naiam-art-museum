@@ -16,6 +16,9 @@ export interface Strings {
     help: string;
     entering: string;
     loadError: string;
+    emptyMuseum: string;
+    previewHidden: string;
+    previewRoom: string;
   };
   help: {
     title: string;
@@ -168,6 +171,7 @@ export interface Strings {
     roomHiddenNote: string;
     newRoomHiddenNote: string;
     roomStatusSaved: (name: string, published: boolean) => string;
+    previewRoom: string;
   };
 }
 

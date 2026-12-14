@@ -1,6 +1,5 @@
 import { language, type Language } from '../i18n/language';
-import { ARTIST_ROOMS, type ArtistRoom } from '../data/artists';
-import catalogJson from '../data/artworks.json';
+import type { ArtistRoom } from '../data/artists';
 
 /** Una tappa della visita guidata: un dettaglio del quadro su cui la camera si avvicina. */
 export interface TourStop {
@@ -64,41 +63,46 @@ export function textsOf(artwork: Artwork): ArtworkTexts {
 export interface MuseumCatalog {
   artists: ArtistRoom[];
   artworks: Artwork[];
-  /** Where the catalog came from: live Cloudflare API or bundled seed fallback. */
-  source: 'api' | 'seed';
+  /** Explicit single-room preview (?preview=<roomId>, signed-in only). */
+  preview?: { roomId: string; isPublished: boolean };
 }
 
 /**
- * Load the museum catalog (artists/rooms + artworks).
+ * Load the museum catalog (artists/rooms + artworks) from the live
+ * Cloudflare backend: GET /api/catalog served by Pages Functions from
+ * D1. The default catalog contains PUBLISHED rooms only, whoever is
+ * signed in; a hidden room loads only through the explicit signed-in
+ * preview (?preview=<roomId> from the panel).
  *
- * Primary source is the real Cloudflare backend: GET /api/catalog served by
- * Pages Functions from D1 (metadata) + R2/KV (uploaded images), so paintings
- * hung by artists in the admin module appear in the museum. If the API is
- * unreachable or returns nothing usable, fall back to the bundled seed
- * catalog (src/data/artworks.json + ARTIST_ROOMS) so visitors always enter
- * a working museum. The validation below is shared by both sources.
+ * There is deliberately NO bundled-seed fallback: if the API fails or
+ * nothing is published, the museum shows an honest empty/error state
+ * instead of resurrecting demo rooms the admin hid.
  */
 export async function loadCatalog(): Promise<MuseumCatalog> {
-  try {
-    const response = await fetch(`${import.meta.env.BASE_URL}api/catalog`, {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (!response.ok) throw new Error(`catalog API ${response.status}`);
-    const data = (await response.json()) as { artists?: unknown; artworks?: unknown };
-    const artists = parseArtists(data.artists);
-    if (artists.length === 0 || !Array.isArray(data.artworks)) throw new Error('catalog API: empty catalog');
-    const artworks = parseArtworks(data.artworks, artists.map((artist) => artist.id));
-    if (artworks.length === 0) throw new Error('catalog API: no valid artworks');
-    return { artists, artworks, source: 'api' };
-  } catch (error) {
-    console.warn('Catalog API unavailable, using bundled seed catalog:', error);
-    return {
-      artists: [...ARTIST_ROOMS],
-      artworks: parseArtworks(catalogJson, ARTIST_ROOMS.map((artist) => artist.id)),
-      source: 'seed',
-    };
-  }
+  const previewId = new URLSearchParams(window.location.search).get('preview');
+  const query = previewId ? `?preview=${encodeURIComponent(previewId)}` : '';
+  const response = await fetch(`${import.meta.env.BASE_URL}api/catalog${query}`, {
+    headers: { accept: 'application/json' },
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error(`catalog API ${response.status}`);
+  const data = (await response.json()) as {
+    artists?: unknown; artworks?: unknown; preview?: unknown; roomId?: unknown; isPublished?: unknown;
+  };
+  const artists = parseArtists(data.artists);
+  const artworks = Array.isArray(data.artworks)
+    ? parseArtworks(data.artworks, artists.map((artist) => artist.id))
+    : [];
+  return {
+    artists,
+    artworks,
+    preview:
+      data.preview === true && typeof data.roomId === 'string'
+        ? { roomId: data.roomId, isPublished: data.isPublished === true }
+        : undefined,
+  };
 }
 
 /** Artists from the API: one room per artist, same shape as the seed rooms. */

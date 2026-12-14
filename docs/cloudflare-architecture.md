@@ -200,18 +200,24 @@ change. Migration: `db/migrations/2026-12-14-exhibition-title.sql`.
 - `artists.is_published`: existing/demo rooms are published; **new
   rooms start hidden** and only the admin can publish/hide a room
   (Artists & rooms toggle; artists see their status read-only and get
-  403 if they try to change it). `GET /api/catalog` is viewer-aware:
-  visitors get published rooms only, the admin gets all rooms, an
-  artist also gets their own hidden room. Uploaded images of hidden
-  rooms return 404 to everyone except admin/owner.
+  403 if they try to change it). `GET /api/catalog` (the museum) returns
+  **published rooms only, whoever is signed in** — an admin testing
+  hide/publish in the same browser sees exactly what visitors see.
+  Hidden rooms load only via explicit authenticated paths:
+  `?scope=panel` (panel data; admin all, artist published + own) and
+  `?preview=<roomId>` (single-room museum preview, admin/owner, badged
+  "Vista previa — sala oculta"). Catalog responses are `no-store`, so
+  toggles reflect on reload. Uploaded images of hidden rooms return
+  404 to everyone except admin/owner.
 - Migration: `db/migrations/2026-12-14-technique-and-publication.sql`.
 
 ## Front-end wiring
 
-- Museum: `loadCatalog()` fetches `/api/catalog` first (so paintings hung
-  by artists appear live) and falls back to the bundled seed catalog if
-  the API is unreachable — visitors always enter a working museum,
-  direct entry, no start gate, mobile joystick intact.
+- Museum: `loadCatalog()` fetches `/api/catalog` (published only, or one
+  explicit preview room). There is **no bundled-seed fallback**: an API
+  failure or zero published rooms shows an honest empty/error state
+  instead of resurrecting hidden demo rooms. Direct entry, no start
+  gate, mobile joystick intact; spawn is the first published room.
 - Admin: real sign-in / invite acceptance; all data via the API. The old
   localStorage demo is gone.
 - A newly assigned artist room appears in the museum once the admin

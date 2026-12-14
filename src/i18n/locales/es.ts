@@ -13,6 +13,9 @@ export const es: Strings = {
     help: 'Cómo visitar',
     entering: 'Entrando al museo…',
     loadError: 'El museo no pudo cargar. Probá de nuevo más tarde.',
+    emptyMuseum: 'Todavía no hay salas publicadas. Volvé pronto.',
+    previewHidden: 'Vista previa — sala oculta (el público no la ve)',
+    previewRoom: 'Vista previa de la sala',
   },
   help: {
     title: 'Cómo visitar',
@@ -183,5 +186,6 @@ export const es: Strings = {
     roomHiddenNote: 'Oculta — todavía no publicada. Los visitantes todavía no ven esta sala.',
     newRoomHiddenNote: 'Las salas nuevas nacen ocultas: los visitantes no verán esta sala hasta que la publiques con el botón Publicar sala.',
     roomStatusSaved: (name, published) => published ? `La sala de ${name} quedó publicada.` : `La sala de ${name} quedó oculta para los visitantes.`,
+    previewRoom: 'Vista previa',
   },
 };
