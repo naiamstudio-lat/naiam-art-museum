@@ -12,9 +12,9 @@ a close-up or the narrated audio guide. Desktop (WASD + mouse) and mobile
 (joystick + drag) are both supported. The **Artists** button jumps straight
 to any artist's room.
 
-## Artist admin module (real backend)
+## Artist panel module (real backend)
 
-`admin.html` is the real user module, backed by Cloudflare:
+`/panel` is the real user module (legacy `/admin` links redirect there, query string preserved), backed by Cloudflare:
 
 - **Visitors** enter the museum directly, read-only — no account.
 - **Admin** assigns one room per artist, invites users with one-time
@@ -27,7 +27,7 @@ Backend: Cloudflare Pages Functions API (`functions/api/`) + D1
 storage (Workers KV today; R2-ready — R2 still needs one-time enablement
 in the Cloudflare dashboard). Auth is email + password with hashed
 sessions; Cloudflare Access is not enabled on the account yet and can be
-layered in front of `/admin` later. Full details, API reference and
+layered in front of `/panel` later. Full details, API reference and
 operating notes: [docs/cloudflare-architecture.md](docs/cloudflare-architecture.md).
 
 First admin: created from a one-time setup invite link (no default
@@ -49,7 +49,7 @@ No dependency on the upstream Sanity CMS.
 
 ```bash
 npm install --ignore-scripts
-npm run dev      # museum + /admin.html
+npm run dev      # museum + /panel.html
 npm run build    # typecheck + production build into dist/
 ```
 
@@ -59,7 +59,7 @@ Built on **[OpenMuseum](https://github.com/zDarius21/OpenMuseum) by
 zDarius21**, used under the MIT License (see [LICENSE](LICENSE), kept
 unchanged). The walkable museum engine, guided tours and room generation
 come from that project; Naiam Studio added direct entry, the
-one-room-per-artist model, Naiam branding, the local catalog, the admin module and the
+one-room-per-artist model, Naiam branding, the local catalog, the panel module and the
 Cloudflare backend.
 
 Artwork images are public-domain reproductions and are **not** covered by

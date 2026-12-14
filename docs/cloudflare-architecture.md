@@ -6,8 +6,8 @@ directly, read-only**. Everything on Cloudflare, as requested.
 
 Status: **live** at **https://vanguardiart.naiamstudio.com/** — Ethan named
 the 3D museum technology **Vanguardiart** on 2026-12-14 and approved the
-subdomain. The Pages origin https://naiam-art-museum.pages.dev/ (admin at
-`/admin`, API under `/api/*`) keeps working as fallback; canonical/OG URLs
+subdomain. The Pages origin https://naiam-art-museum.pages.dev/ (panel at
+`/panel`, API under `/api/*`) keeps working as fallback; canonical/OG URLs
 point to the subdomain.
 
 ## Subdomain serving (Worker proxy pattern)
@@ -46,12 +46,12 @@ abarthmad-client.naiamstudio.com:
 
 | Piece | Resource | Role |
 |---|---|---|
-| **Cloudflare Pages** | project `naiam-art-museum` (GitHub-connected, auto-deploy on push to `main`) | Hosts the museum + `/admin` front-end. |
+| **Cloudflare Pages** | project `naiam-art-museum` (GitHub-connected, auto-deploy on push to `main`) | Hosts the museum + `/panel` front-end. |
 | **Pages Functions** | `functions/api/[[path]].ts` | Same-origin JSON API: public catalog, auth, admin/artist CRUD, image upload/serve. Same origin keeps session cookies and CSRF checks clean (no cross-site Worker). |
 | **D1** | database `naiam-art-museum` (`5a668e7f-7d6e-4689-b5ec-61f9dfc70b5e`) | `users`, `artists` (rooms), `artworks`, `sessions`, `invites`, `login_attempts`. Schema in `db/schema.sql`, demo seed in `db/seed.sql` (8 artist rooms, 35 public-domain works). |
 | **Workers KV** | namespace `naiam-art-museum-images` (`70704270587347a9bee9838097f5ff3d`), binding `IMAGES_KV` | Painting uploads **for now** (see R2 note below). |
 | **R2** | bucket `naiam-art-museum-artworks` — **not created yet** | Intended home for painting uploads. Creation failed with API error `10042: Please enable R2 through the Cloudflare Dashboard.` Ethan must enable R2 once in the dashboard (may ask for a payment method; free tier covers this scale). Then create the bucket and add the `IMAGES` r2 binding (commented in `wrangler.toml`); the API prefers R2 automatically and still reads older KV objects, so no migration is needed. |
-| **Auth** | email + password in the API (see below) | **Cloudflare Access is not enabled** on the account (`access.api.error.not_enabled`), so it was not faked. Access can later be layered in front of `/admin` as an extra gate once Ethan enables Zero Trust and picks a team domain/plan. |
+| **Auth** | email + password in the API (see below) | **Cloudflare Access is not enabled** on the account (`access.api.error.not_enabled`), so it was not faked. Access can later be layered in front of `/panel` as an extra gate once Ethan enables Zero Trust and picks a team domain/plan. |
 
 Bindings are declared in `wrangler.toml` (no secrets in the repo) and set
 on the Pages project for both production and preview environments.
@@ -76,7 +76,7 @@ on the Pages project for both production and preview environments.
 There is no default password. The first admin account is created from a
 one-time setup invite (role `admin`, 14-day expiry, single use) inserted
 into D1 at provisioning time; Ethan opens the setup link, chooses email +
-password, and is signed in as admin. After that, in `/admin` →
+password, and is signed in as admin. After that, in `/panel` →
 **Users & invites**, the admin creates invite links for artists (assigned
 to a room, optionally locked to an email). The link is shown once; the
 admin copies and sends it manually — **email delivery is not wired yet**.
@@ -113,7 +113,7 @@ Uploads are validated server-side: JPEG/PNG/WebP/AVIF/GIF by magic bytes
 `artworks/<artistId>/<uuid>.<ext>` and served with immutable caching.
 Each upload records its byte size in storage metadata.
 
-**Storage gauge (admin-only):** `/admin` shows an "Image storage" card
+**Storage gauge (admin-only):** `/panel` shows an "Image storage" card
 backed by `GET /api/admin/storage` (401 unauthenticated, 403 for
 artists). It counts only painting images uploaded through the admin —
 demo paintings are static site assets — and reports count, bytes used,
@@ -129,7 +129,7 @@ warning/critical on KV, the card tells the admin to enable R2.
 
 - **Limits (admin-configurable, enforced server-side):** global defaults
   in the `settings` table — **30 artworks per artist** and **8 MB per
-  image file** — editable in `/admin` → *Artist limits*. Per-artist
+  image file** — editable in `/panel` → *Artist limits*. Per-artist
   overrides (`artists.max_artworks` / `max_upload_mb`, NULL = global)
   are edited in *Artists & rooms*, which shows each artist's count vs
   limit. The upload cap is **20 MB** because Workers KV stores at most
@@ -161,7 +161,7 @@ UI (navbar, help, directory, room signs, artwork card incl. price/Buy,
 tour, viewer) and the new admin strings (storage gauge, limits,
 price/buy, exhibition title) go through `t()`; older admin strings are
 still English-only. User content (names, bios, titles) is not
-translated. The navbar/admin header has a compact **ES | EN** selector;
+translated. The navbar/panel header has a compact **ES | EN** selector;
 manual choice persists in localStorage and always wins. Otherwise
 `GET /api/locale` reads Cloudflare `request.cf.country`: Spanish-
 official countries (ES, MX, AR, CO, CL, PE, VE, EC, GT, CU, BO, DO,
@@ -176,7 +176,7 @@ the room, facing the entrance (like the "El despertar Ikira" preview):
 exhibition title large, artist name below; artist name alone (plus
 bio) when no exhibition title is set. `artists.exhibition_title` is
 optional, editable by the admin and by the artist for their own room
-in `/admin`, and exposed in the catalog. The panel is furniture, not
+in `/panel`, and exposed in the catalog. The panel is furniture, not
 an artwork: it does not count toward limits, has no price/buy, is not
 clickable and is not in the guided tour. Canvas texture (1536×1024)
 wraps long names and supports accents/ñ; it redraws on language

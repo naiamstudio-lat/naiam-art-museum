@@ -1,5 +1,5 @@
 /**
- * Language selection for the museum and the admin panel.
+ * Language selection for the museum and the panel.
  *
  * Languages: English and Spanish for now. To add one later: add a
  * dictionary in locales/, then one entry here and one in strings.ts.

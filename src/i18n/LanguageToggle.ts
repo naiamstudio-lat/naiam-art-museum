@@ -4,7 +4,7 @@ import { t } from './strings';
 /**
  * Compact "ES | EN" selector for the museum navbar and the admin
  * header. Switching is instant (listeners re-render) and persists.
- * Styling lives with each host (.lang-toggle in style.css / admin.html).
+ * Styling lives with each host (.lang-toggle in style.css / panel.html).
  */
 export function createLanguageToggle(): HTMLElement {
   const group = document.createElement('div');

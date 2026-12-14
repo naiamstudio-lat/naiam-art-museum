@@ -17,7 +17,7 @@
  * cookies, same-origin + custom-header CSRF checks on every mutation,
  * and login rate limiting. Cloudflare Access was not enabled on the
  * account, so this ships instead of faking Access; Access can later be
- * layered in front of /admin as an extra gate.
+ * layered in front of /panel as an extra gate.
  *
  * Role rules are enforced here, server-side — never trust the UI.
  */
@@ -490,7 +490,7 @@ async function storageUsage(env: Env): Promise<Response> {
     status,
     breakdown: { kv, r2 },
     checkedAt: nowIso(),
-    note: 'Counts only painting images uploaded through the admin. Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
+    note: 'Counts only painting images uploaded through the panel. Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
   });
 }
 async function deleteImage(env: Env, key: string | null): Promise<void> {
@@ -751,7 +751,7 @@ export async function onRequest(context: Context): Promise<Response> {
 
     // ---- artists / rooms ---------------------------------------------
     if (method === 'POST' && path === '/api/artists') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const name = cleanText(body.name, 120);
       if (!name) return fail(400, 'artist name required');
@@ -796,10 +796,10 @@ export async function onRequest(context: Context): Promise<Response> {
       const color = typeof body.color === 'string' && /^#[0-9a-f]{6}$/i.test(body.color) ? body.color : null;
       const wall = isAdmin && typeof body.wall === 'string' && /^#[0-9a-f]{6}$/i.test(body.wall) ? body.wall : null;
       if (!isAdmin && (body.maxArtworks !== undefined || body.maxUploadMb !== undefined)) {
-        return fail(403, 'only the admin can change artist limits');
+        return fail(403, 'room limits are managed by Vanguardiart');
       }
       if (!isAdmin && body.isPublished !== undefined) {
-        return fail(403, 'only the admin can publish or hide a room');
+        return fail(403, 'room publication is managed by Vanguardiart');
       }
       if (body.isPublished !== undefined && typeof body.isPublished !== 'boolean') {
         return fail(400, 'isPublished must be true or false');
@@ -836,7 +836,7 @@ export async function onRequest(context: Context): Promise<Response> {
       return json({ ok: true });
     }
     if (artistMatch && method === 'DELETE') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       const artistId = decodeURIComponent(artistMatch[1]);
       const works = await env.DB.prepare('SELECT image_key FROM artworks WHERE artist_id = ?')
         .bind(artistId)
@@ -865,7 +865,7 @@ export async function onRequest(context: Context): Promise<Response> {
       if (!title || !width || !height) return fail(400, 'title and positive width/height in meters required');
       const limits = await artistLimits(env, artistId);
       if (limits.artworkCount >= limits.maxArtworksPerArtist) {
-        return fail(403, `Artwork limit reached for this artist (${limits.maxArtworksPerArtist}). Ask the admin to raise the limit or remove a painting first.`);
+        return fail(403, `Artwork limit reached for this artist (${limits.maxArtworksPerArtist}). Ask Vanguardiart to raise the limit or remove a painting first.`);
       }
       const sale = parsePriceAndLink(form);
       if ('error' in sale) return fail(400, sale.error);
@@ -977,11 +977,11 @@ export async function onRequest(context: Context): Promise<Response> {
 
     // ---- admin: storage gauge + users & invites ------------------------
     if (method === 'GET' && path === '/api/admin/storage') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       return storageUsage(env);
     }
     if (method === 'GET' && path === '/api/admin/settings') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       const global = await globalLimits(env);
       const rows = await env.DB.prepare(
         `SELECT a.id, a.name, a.max_artworks, a.max_upload_mb,
@@ -1003,7 +1003,7 @@ export async function onRequest(context: Context): Promise<Response> {
       });
     }
     if (method === 'PUT' && path === '/api/admin/settings') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const maxArtworks = parseLimitOverride(body.maxArtworksPerArtist, 'artworks');
       const maxUploadMb = parseLimitOverride(body.maxUploadMb, 'mb');
@@ -1020,7 +1020,7 @@ export async function onRequest(context: Context): Promise<Response> {
       return json({ ok: true, global: { maxArtworksPerArtist: maxArtworks, maxUploadMb } });
     }
     if (method === 'GET' && path === '/api/admin/users') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       const users = await env.DB.prepare(
         'SELECT id, email, name, role, artist_id, disabled_at, created_at FROM users ORDER BY created_at',
       ).all();
@@ -1030,7 +1030,7 @@ export async function onRequest(context: Context): Promise<Response> {
       return json({ users: users.results, invites: invites.results });
     }
     if (method === 'POST' && path === '/api/admin/invites') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const role: Role = body.role === 'admin' ? 'admin' : 'artist';
       const email = cleanText(body.email, 254).toLowerCase() || null;
@@ -1049,11 +1049,11 @@ export async function onRequest(context: Context): Promise<Response> {
         .run();
       // The plaintext token is returned exactly once, to the admin, who
       // shares the link with the artist (no email delivery wired yet).
-      return json({ inviteUrl: `${publicOrigin(request)}/admin?invite=${token}`, expiresInDays: INVITE_DAYS }, 201);
+      return json({ inviteUrl: `${publicOrigin(request)}/panel?invite=${token}`, expiresInDays: INVITE_DAYS }, 201);
     }
     const userMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/);
     if (userMatch && method === 'PATCH') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const artistId = body.artistId === null ? null : cleanText(body.artistId, 80) || null;
       if (artistId) {
@@ -1074,7 +1074,7 @@ export async function onRequest(context: Context): Promise<Response> {
       return json({ ok: true });
     }
     if (userMatch && method === 'DELETE') {
-      if (!isAdmin) return fail(403, 'admin only');
+      if (!isAdmin) return fail(403, 'not allowed for this account');
       const targetId = decodeURIComponent(userMatch[1]);
       if (targetId === user.id) return fail(400, 'you cannot delete your own account');
       await env.DB.batch([

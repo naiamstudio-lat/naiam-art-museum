@@ -12,7 +12,7 @@ import { animateTourBadges } from './artworks/tourBadge';
 import { PlayerControls } from './controls/PlayerControls';
 import { artistRoomBio, type ArtistRoom } from './data/artists';
 import { settings } from './data/settings';
-import { detectCountryLanguage, onLanguageChange } from './i18n/language';
+import { detectCountryLanguage, language, onLanguageChange } from './i18n/language';
 import { createLanguageToggle } from './i18n/LanguageToggle';
 import { t } from './i18n/strings';
 import { compareByYear, planRooms, roomTitle } from './rooms/plan';
@@ -82,7 +82,7 @@ header.innerHTML = `
   <p class="naiam-header__room" aria-live="polite"></p>
   <nav class="naiam-header__actions">
     <button type="button" class="naiam-header__button" data-action="artists"></button>
-    <a class="naiam-header__button" data-action="admin" href="${import.meta.env.BASE_URL}admin.html"></a>
+    <a class="naiam-header__button" data-action="panel" href="${import.meta.env.BASE_URL}panel"></a>
     <button type="button" class="naiam-header__button" data-action="help">?</button>
   </nav>`;
 header.querySelector('.naiam-header__actions')!.append(createLanguageToggle());
@@ -141,12 +141,18 @@ directory.addEventListener('click', (event) => { if (event.target === directory)
 
 createControlsHint(container, controls);
 
+/** Discreet base-project credit, museum help only (never in the panel). */
+const HELP_CREDIT = {
+  en: 'Vanguardiart, 3D technology by <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com<br />Built on <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum by zDarius21</a> (MIT). Demo rooms use public-domain artworks; sources are linked on each artwork card.',
+  es: 'Vanguardiart, tecnología 3D de <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com<br />Construido sobre <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum de zDarius21</a> (MIT). Las salas demo usan obras de dominio público; las fuentes están enlazadas en cada ficha.',
+};
+
 /** Navbar, help and directory chrome in the current language (ES/EN). */
 function renderChrome(): void {
   const text = t();
   document.title = text.page.title;
   header.querySelector('[data-action="artists"]')!.textContent = text.nav.artists;
-  header.querySelector('[data-action="admin"]')!.textContent = text.nav.artistAdmin;
+  header.querySelector('[data-action="panel"]')!.textContent = text.nav.access;
   header.querySelector('[data-action="help"]')!.setAttribute('aria-label', text.nav.help);
   const loadingText = loading.querySelector('p');
   if (loadingText) loadingText.textContent = text.nav.entering;
@@ -156,7 +162,7 @@ function renderChrome(): void {
   for (const key of ['move', 'look', 'rooms', 'artworks', 'map'] as const) {
     helpCard.querySelector(`[data-help="${key}"]`)!.innerHTML = text.help[key];
   }
-  helpCard.querySelector('.naiam-help__credit')!.innerHTML = text.help.credit;
+  helpCard.querySelector('.naiam-help__credit')!.innerHTML = HELP_CREDIT[language()];
   help.querySelector('[data-action="close-help"]')!.textContent = text.help.back;
   const directoryCard = directory.querySelector('.naiam-help__card')!;
   directoryCard.setAttribute('aria-label', text.directory.title);

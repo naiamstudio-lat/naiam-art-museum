@@ -12,7 +12,7 @@ export interface Strings {
   language: { group: string };
   nav: {
     artists: string;
-    artistAdmin: string;
+    access: string;
     help: string;
     entering: string;
     loadError: string;
@@ -24,7 +24,6 @@ export interface Strings {
     rooms: string;
     artworks: string;
     map: string;
-    credit: string;
     back: string;
   };
   directory: { title: string; lead: string; back: string };
@@ -90,7 +89,33 @@ export interface Strings {
     touchHint: string;
     desktopHint: string;
   };
-  /** Admin panel strings for the storage gauge, limits and price/buy fields. */
+  /** Access / panel strings (login, invite, role headings). */
+  panel: {
+    accessTitle: string;
+    signInTitle: string;
+    signInLead: string;
+    email: string;
+    password: string;
+    signIn: string;
+    welcomeBack: (name: string) => string;
+    inviteTitle: string;
+    inviteLead: string;
+    name: string;
+    inviteEmail: string;
+    newPassword: string;
+    createAccount: string;
+    accountCreated: (name: string) => string;
+    artistPanel: string;
+    adminPanel: string;
+    openMuseum: string;
+    logOut: string;
+    artistRole: (room: string) => string;
+    adminRole: string;
+    myRoom: (name: string) => string;
+    noRoomAssigned: string;
+    noRoomHang: string;
+  };
+  /** Panel strings for the storage gauge, limits and price/buy fields. */
   admin: {
     storageTitle: string;
     refresh: string;

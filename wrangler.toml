@@ -1,5 +1,5 @@
 # Naiam Art Museum — Cloudflare Pages configuration.
-# Front-end (museum + /admin) and the API (functions/api) deploy together
+# Front-end (museum + /panel) and the API (functions/api) deploy together
 # to the naiam-art-museum Pages project on every push to main.
 # No secrets in this file: sessions/invites are hashed in D1.
 name = "naiam-art-museum"

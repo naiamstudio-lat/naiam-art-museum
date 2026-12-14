@@ -1,14 +1,15 @@
 /**
- * Naiam Art Museum — admin / artist module (real Cloudflare backend).
+ * Vanguardiart — access / panel module (real Cloudflare backend).
  *
  * Accounts are real: email + password sign-in against the Pages Functions
- * API (D1 users/sessions), invite links created by an admin, one room per
- * artist assigned by the admin, and each artist manages only the paintings
- * in their own room. Role rules are enforced server-side in
- * functions/api/[[path]].ts — this UI only reflects them.
- * Visitors never sign in: they enter the museum directly, read-only.
+ * API (D1 users/sessions), invite links, one room per artist, and each
+ * artist manages only the paintings in their own room. Role rules are
+ * enforced server-side in functions/api/[[path]].ts — this UI only
+ * reflects them. Visitors never sign in: they enter the museum directly.
+ * The public route is /panel; /admin redirects there (old invite links).
  */
 
+import '@fontsource/dancing-script/latin-600.css';
 import { formatPrice, marketplaceOf, PRICE_CURRENCIES } from '../marketplace';
 import { detectCountryLanguage, locale, onLanguageChange } from '../i18n/language';
 import { createLanguageToggle } from '../i18n/LanguageToggle';
@@ -108,7 +109,7 @@ let editingId: string | null = null;
 let statusMessage = '';
 let inviteLink = '';
 
-const root = document.querySelector<HTMLElement>('#admin-app')!;
+const root = document.querySelector<HTMLElement>('#panel-app')!;
 
 async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(api(path), {
@@ -194,20 +195,30 @@ async function boot(): Promise<void> {
   render();
 }
 
+function brandBlock(className = 'brand'): HTMLElement {
+  const brand = el('div', undefined, className);
+  const logo = el('img');
+  logo.src = `${base}naiam-logo-transparent.png`;
+  logo.alt = 'Naiam Studio';
+  brand.append(el('span', 'Vanguardiart', 'brand-signature'), el('span', 'by', 'brand-by'), logo);
+  return brand;
+}
+
 function render(): void {
   root.replaceChildren();
+  document.title = me
+    ? `Vanguardiart — ${me.role === 'admin' ? t().panel.adminPanel : t().panel.artistPanel}`
+    : t().panel.accessTitle;
   const header = el('header');
-  const logo = el('img');
-  logo.src = `${base}naiam-logo.png`;
-  logo.alt = 'Naiam Studio';
-  header.append(logo, el('h1', 'Vanguardiart — Artist Admin'));
+  header.append(brandBlock());
+  if (me) header.append(el('h1', me.role === 'admin' ? t().panel.adminPanel : t().panel.artistPanel));
   const nav = el('nav');
-  const museumLink = el('a', 'Open the museum', 'button');
+  const museumLink = el('a', t().panel.openMuseum, 'button');
   museumLink.href = base;
   nav.append(museumLink, createLanguageToggle());
   if (me) {
-    nav.append(el('span', `${me.name} · ${me.role === 'admin' ? 'Admin' : `Artist — ${artistName(me.artistId ?? '')}`}`, 'muted'));
-    const logout = el('button', 'Log out');
+    nav.append(el('span', `${me.name} · ${me.role === 'admin' ? t().panel.adminRole : t().panel.artistRole(artistName(me.artistId ?? ''))}`, 'muted'));
+    const logout = el('button', t().panel.logOut);
     logout.addEventListener('click', async () => {
       await apiFetch('auth/logout', { method: 'POST' }).catch(() => undefined);
       me = null;
@@ -237,9 +248,15 @@ function render(): void {
     main.append(artworkFormCard(), artworksCard());
   }
 
-  const footer = el('p', undefined, 'muted small');
-  footer.innerHTML =
-    'Vanguardiart by <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com · Built on <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum by zDarius21</a> (MIT). Backend: Cloudflare Pages Functions + D1 + image storage.';
+  const footer = el('footer', undefined, 'panel-footer muted small');
+  const footerLogo = el('img');
+  footerLogo.src = `${base}naiam-logo-transparent.png`;
+  footerLogo.alt = 'Naiam Studio';
+  const footerLink = el('a', 'naiamstudio.com');
+  footerLink.href = 'https://naiamstudio.com';
+  footerLink.target = '_blank';
+  footerLink.rel = 'noopener';
+  footer.append(el('span', 'Vanguardiart', 'brand-signature'), el('span', 'by', 'brand-by'), footerLogo, el('span', '·'), footerLink);
   main.append(footer);
   root.append(header, main);
 }
@@ -257,11 +274,10 @@ function textInput(value = '', placeholder = ''): HTMLInputElement {
 }
 
 function loginCard(): HTMLElement {
-  const card = el('section', undefined, 'card');
-  card.append(el('h2', 'Sign in'));
-  card.append(
-    el('p', 'Admins and artists sign in here. Visitors do not need an account — they enter the museum directly. New artists join with an invite link from the admin.', 'muted'),
-  );
+  const card = el('section', undefined, 'card login-card');
+  card.append(brandBlock('login-brand'));
+  card.append(el('h1', t().panel.signInTitle));
+  card.append(el('p', t().panel.signInLead, 'muted lead'));
   const form = el('form');
   const grid = el('div', undefined, 'grid');
   const email = textInput('', 'you@example.com');
@@ -272,8 +288,8 @@ function loginCard(): HTMLElement {
   password.type = 'password';
   password.required = true;
   password.autocomplete = 'current-password';
-  grid.append(field('Email', email), field('Password', password));
-  const submit = el('button', 'Sign in', 'primary');
+  grid.append(field(t().panel.email, email), field(t().panel.password, password));
+  const submit = el('button', t().panel.signIn, 'primary');
   submit.type = 'submit';
   const row = el('div', undefined, 'row');
   row.append(submit);
@@ -288,7 +304,7 @@ function loginCard(): HTMLElement {
         body: JSON.stringify({ email: email.value.trim(), password: password.value }),
       });
       me = data.user;
-      statusMessage = `Welcome back, ${me.name}.`;
+      statusMessage = t().panel.welcomeBack(me.name);
       myLimits = (await apiJson<{ limits?: LimitsInfo }>('me').catch((): { limits?: LimitsInfo } => ({}))).limits ?? null;
       await refresh();
       render();
@@ -302,9 +318,10 @@ function loginCard(): HTMLElement {
 }
 
 function acceptInviteCard(token: string): HTMLElement {
-  const card = el('section', undefined, 'card');
-  card.append(el('h2', 'Accept your invite'));
-  card.append(el('p', 'Create your account to manage your room in Vanguardiart. The invite link works once.', 'muted'));
+  const card = el('section', undefined, 'card login-card');
+  card.append(brandBlock('login-brand'));
+  card.append(el('h1', t().panel.inviteTitle));
+  card.append(el('p', t().panel.inviteLead, 'muted lead'));
   const form = el('form');
   const grid = el('div', undefined, 'grid');
   const name = textInput('', 'Your name');
@@ -318,8 +335,8 @@ function acceptInviteCard(token: string): HTMLElement {
   password.required = true;
   password.minLength = 10;
   password.autocomplete = 'new-password';
-  grid.append(field('Name', name), field('Email (if your invite was not addressed)', email), field('Password (10+ characters)', password));
-  const submit = el('button', 'Create account and enter', 'primary');
+  grid.append(field(t().panel.name, name), field(t().panel.inviteEmail, email), field(t().panel.newPassword, password));
+  const submit = el('button', t().panel.createAccount, 'primary');
   submit.type = 'submit';
   const row = el('div', undefined, 'row');
   row.append(submit);
@@ -336,7 +353,7 @@ function acceptInviteCard(token: string): HTMLElement {
       me = data.user;
       myLimits = (await apiJson<{ limits?: LimitsInfo }>('me').catch((): { limits?: LimitsInfo } => ({}))).limits ?? null;
       history.replaceState(null, '', location.pathname);
-      statusMessage = `Account created. Welcome, ${me.name}.`;
+      statusMessage = t().panel.accountCreated(me.name);
       await refresh();
       render();
     } catch (error) {
@@ -351,9 +368,9 @@ function acceptInviteCard(token: string): HTMLElement {
 function myRoomCard(): HTMLElement {
   const card = el('section', undefined, 'card');
   const mine = artists.find((artist) => artist.id === me?.artistId);
-  card.append(el('h2', mine ? `My room — ${mine.name}` : 'My room'));
+  card.append(el('h2', mine ? t().panel.myRoom(mine.name) : t().panel.artistPanel));
   if (!mine) {
-    card.append(el('p', 'No room is assigned to your account yet. Ask the admin to assign you a room.', 'muted'));
+    card.append(el('p', t().panel.noRoomAssigned, 'muted'));
     return card;
   }
   card.append(
@@ -800,7 +817,7 @@ function artworkFormCard(): HTMLElement {
   const card = el('section', undefined, 'card');
   card.append(el('h2', editing ? `Edit painting — ${editing.titleEn ?? editing.title}` : 'Add a painting to the room'));
   if (me?.role === 'artist' && !me.artistId) {
-    card.append(el('p', 'No room is assigned to your account yet, so you cannot hang paintings. Ask the admin to assign you a room.', 'muted'));
+    card.append(el('p', t().panel.noRoomHang, 'muted'));
     return card;
   }
 

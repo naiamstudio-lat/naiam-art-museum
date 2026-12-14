@@ -12,7 +12,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         museum: resolve(root, 'index.html'),
-        admin: resolve(root, 'admin.html'),
+        panel: resolve(root, 'panel.html'),
       },
     },
   },
