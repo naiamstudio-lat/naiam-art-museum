@@ -163,6 +163,7 @@ export const es: Strings = {
       `Límites de tu sala: ${count} de ${limit} obras en tu sala · hasta ${mb} MB por imagen.`,
     priceLabel: 'Precio (opcional, vacío si no está en venta)',
     currencyLabel: 'Moneda',
+    currencyOption: (code) => (code === 'ARS' ? 'ARS — Peso argentino' : code),
     purchaseLinkLabel: 'Link de compra (opcional, https)',
     purchaseLinkHelp:
       'Opcional. Marketplaces reconocidos: OpenSea, Rarible y Foundation — su nombre e ícono aparecen automáticamente en el museo. Cualquier otro link https de tienda también funciona.',

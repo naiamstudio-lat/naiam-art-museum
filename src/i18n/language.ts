@@ -4,11 +4,14 @@
  * Languages: English and Spanish for now. To add one later: add a
  * dictionary in locales/, then one entry here and one in strings.ts.
  *
- * Priority: ?lang= URL parameter > saved manual choice (localStorage)
- * > Cloudflare IP-country suggestion (GET /api/locale) > browser
- * language > English. A manual choice always wins and persists; the
- * country suggestion is never stored. Country is an approximation
- * (VPNs, travel), which is why the ES | EN selector is always visible.
+ * Priority: ?lang= URL parameter > /en or /es path (share links)
+ * > saved manual choice (localStorage) > Cloudflare IP-country
+ * suggestion (GET /api/locale) > browser language > English. The
+ * root path keeps country detection; /en and /es force their
+ * language on load, and the ES | EN selector still switches after.
+ * A manual choice persists; the country suggestion is never stored.
+ * Country is an approximation (VPNs, travel), which is why the
+ * ES | EN selector is always visible.
  */
 export const LANGUAGES = ['en', 'es'] as const;
 export type Language = (typeof LANGUAGES)[number];
@@ -18,9 +21,16 @@ const URL_PARAM = 'lang';
 const LOCALES: Record<Language, string> = { en: 'en-US', es: 'es-AR' };
 
 const fromUrl = new URL(location.href).searchParams.get(URL_PARAM);
+// /en and /es are the localized share entry points (en.html / es.html
+// with matching Open Graph meta); their path language wins on load.
+const fromPath = location.pathname.match(/^\/(en|es)\/?$/)?.[1];
 const stored = readStored();
-let current: Language = isLanguage(fromUrl) ? fromUrl : (stored ?? browserLanguage());
-const manualChoice = isLanguage(fromUrl) || stored !== null;
+let current: Language = isLanguage(fromUrl)
+  ? fromUrl
+  : isLanguage(fromPath)
+    ? fromPath
+    : (stored ?? browserLanguage());
+const manualChoice = isLanguage(fromUrl) || isLanguage(fromPath) || stored !== null;
 const listeners = new Set<(language: Language) => void>();
 document.documentElement.lang = current;
 

@@ -1,2 +1,4 @@
 /admin.html /panel 301
 /admin/ /panel 301
+/en/ /en 301
+/es/ /es 301

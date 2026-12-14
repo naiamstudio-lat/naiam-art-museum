@@ -102,7 +102,7 @@ const INVITE_DAYS = 14;
 const DEFAULT_MAX_ARTWORKS_PER_ARTIST = 30;
 const DEFAULT_MAX_UPLOAD_MB = 8;
 const MAX_UPLOAD_MB_CAP = 20;
-const PRICE_CURRENCIES = new Set(['USD', 'EUR', 'ETH', 'SOL', 'POL']);
+const PRICE_CURRENCIES = new Set(['USD', 'EUR', 'ARS', 'ETH', 'SOL', 'POL']);
 // Cloudflare Workers caps WebCrypto PBKDF2 at 100,000 iterations.
 const PBKDF2_ITERATIONS = 100_000;
 const IMAGE_TYPES: Record<string, string> = {
@@ -352,7 +352,7 @@ function parsePriceAndLink(
         return { error: 'price must be a number of 0 or more' };
       }
       const currency = cleanText(form.get('priceCurrency'), 10).toUpperCase() || 'USD';
-      if (!PRICE_CURRENCIES.has(currency)) return { error: 'currency must be one of USD, EUR, ETH, SOL, POL' };
+      if (!PRICE_CURRENCIES.has(currency)) return { error: 'currency must be one of USD, EUR, ARS, ETH, SOL, POL' };
       priceAmount = amount;
       priceCurrency = currency;
     }

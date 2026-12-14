@@ -162,6 +162,7 @@ export const en: Strings = {
       `Your room limits: ${count} of ${limit} paintings in your room · up to ${mb} MB per image file.`,
     priceLabel: 'Price (optional, leave empty if not for sale)',
     currencyLabel: 'Currency',
+    currencyOption: (code) => (code === 'ARS' ? 'ARS — Argentine peso' : code),
     purchaseLinkLabel: 'Purchase link (optional, https)',
     purchaseLinkHelp:
       'Optional. Recognized marketplaces: OpenSea, Rarible and Foundation — their name and icon appear automatically in the museum. Any other https shop link works too.',

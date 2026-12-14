@@ -868,7 +868,7 @@ function artworkFormCard(): HTMLElement {
   price.min = '0';
   price.step = 'any';
   const currency = el('select');
-  for (const code of PRICE_CURRENCIES) currency.append(new Option(code, code));
+  for (const code of PRICE_CURRENCIES) currency.append(new Option(t().admin.currencyOption(code), code));
   currency.value = editing?.priceCurrency ?? 'USD';
   const purchaseUrl = textInput(editing?.purchaseUrl ?? '', 'https://opensea.io/assets/…');
   purchaseUrl.type = 'url';

@@ -12,6 +12,10 @@ export default defineConfig({
     rollupOptions: {
       input: {
         museum: resolve(root, 'index.html'),
+        // Language entry pages: same museum, localized share meta.
+        // Cloudflare Pages clean URLs serve them at /en and /es.
+        museumEn: resolve(root, 'en.html'),
+        museumEs: resolve(root, 'es.html'),
         panel: resolve(root, 'panel.html'),
       },
     },

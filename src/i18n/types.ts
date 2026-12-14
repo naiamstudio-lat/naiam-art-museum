@@ -149,6 +149,7 @@ export interface Strings {
     yourLimits: (count: number, limit: number, mb: number) => string;
     priceLabel: string;
     currencyLabel: string;
+    currencyOption: (code: string) => string;
     purchaseLinkLabel: string;
     purchaseLinkHelp: string;
     purchaseLinkInvalid: string;

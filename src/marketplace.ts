@@ -48,11 +48,28 @@ export function marketplaceOf(purchaseUrl: string | undefined | null): Marketpla
   };
 }
 
-export const PRICE_CURRENCIES = ['USD', 'EUR', 'ETH', 'SOL', 'POL'] as const;
+export const PRICE_CURRENCIES = ['USD', 'EUR', 'ARS', 'ETH', 'SOL', 'POL'] as const;
 export type PriceCurrency = (typeof PRICE_CURRENCIES)[number];
 
-/** Human price: fiat via Intl, crypto as amount + symbol. */
+/**
+ * Human price: fiat via Intl, crypto as amount + symbol.
+ *
+ * ARS is formatted explicitly so it can never be confused with USD:
+ * Spanish shows "$ 250.000 ARS" (Argentine grouping, decimals only
+ * when cents were entered) and English shows "ARS 250,000". USD keeps
+ * its Intl form ("US$ 250.000,00" in es-AR, "$250,000.00" in en-US).
+ * The amount is whatever the artist entered in that currency; no
+ * conversion or exchange rate is applied anywhere.
+ */
 export function formatPrice(amount: number, currency: string, locale = 'en-US'): string {
+  if (currency === 'ARS') {
+    const hasCents = !Number.isInteger(amount);
+    const formatted = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: hasCents ? 2 : 0,
+      maximumFractionDigits: hasCents ? 2 : 0,
+    }).format(amount);
+    return locale.toLowerCase().startsWith('es') ? `$ ${formatted} ARS` : `ARS ${formatted}`;
+  }
   if (currency === 'USD' || currency === 'EUR') {
     return new Intl.NumberFormat(locale, { style: 'currency', currency }).format(amount);
   }

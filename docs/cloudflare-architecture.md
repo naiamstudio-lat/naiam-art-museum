@@ -42,6 +42,20 @@ abarthmad-client.naiamstudio.com:
 - If the banned-domain appeal succeeds, the hostname can attach directly
   to Pages and this Worker/DNS workaround can be retired.
 
+## Share previews & language entry paths
+
+- `/` serves Spanish Open Graph/Twitter meta; `/en` and `/es` are static
+  Vite entry pages (`en.html` / `es.html`, Pages clean URLs) with the
+  same museum and localized meta, so crawlers see the right title,
+  description and image in the initial HTML without JS. The `/en` and
+  `/es` paths also force the museum UI language on load (path beats
+  country detection and stored choice; the ES | EN selector still
+  switches afterwards). The root keeps Cloudflare country detection.
+- Share image: `public/og-image-v2.jpg` (1200x630, composed dark
+  gallery with the current exhibition's artworks, Vanguardiart
+  signature + by Naiam Studio). Bump the filename when replacing it so
+  WhatsApp/social caches pick up the new preview.
+
 ## Pieces (provisioned 2026-12-14)
 
 | Piece | Resource | Role |
@@ -140,7 +154,7 @@ warning/critical on KV, the card tells the admin to enable R2.
   read-only in their panel. Migration:
   `db/migrations/2026-12-14-limits-and-price.sql`.
 - **Price + purchase link per artwork:** optional `price_amount` +
-  `price_currency` (USD, EUR, ETH, SOL, POL) and `purchase_url`
+  `price_currency` (USD, EUR, ARS, ETH, SOL, POL) and `purchase_url`
   (https only, validated server-side; `javascript:`/`data:` rejected).
   Artists set them on their own works, admin on any. The catalog API
   exposes them; the museum artwork card shows the formatted price and

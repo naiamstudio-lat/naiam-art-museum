@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS artworks (
   movement TEXT,
   tour_json TEXT,              -- guided-tour stops, optional
   price_amount REAL,           -- optional sale price set by the artist
-  price_currency TEXT,         -- USD/EUR/ETH/SOL/POL
+  price_currency TEXT,         -- USD/EUR/ARS/ETH/SOL/POL
   purchase_url TEXT,           -- optional https buy link (marketplace etc.)
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT '',
