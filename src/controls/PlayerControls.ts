@@ -57,6 +57,11 @@ export class PlayerControls {
     this.joystick.onFirstMove = fn;
   }
 
+  /** Called on every joystick push far enough to walk. */
+  set onJoystickMove(fn: (() => void) | null) {
+    this.joystick.onMove = fn;
+  }
+
   private isEnabled = true;
 
   private readonly camera: THREE.Camera;

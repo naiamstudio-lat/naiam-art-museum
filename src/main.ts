@@ -66,10 +66,12 @@ const rooms = new RoomManager({
 const controls = new PlayerControls(museum.camera, museum.renderer.domElement, rooms.colliders, settings.player);
 museum.onUpdate((delta) => controls.update(delta));
 
-// First-visit touch onboarding (walk joystick + drag to look). The
-// first successful joystick push dismisses it for good.
+// First-visit touch onboarding, sequential steps: walk joystick ->
+// drag right to look -> tap artwork. A joystick push completes only
+// step 1; it must not close the whole onboarding (the look step
+// would never be seen).
 const mobileOnboarding = new MobileOnboarding(container);
-controls.onJoystickFirstMove = () => mobileOnboarding.dismiss();
+controls.onJoystickMove = () => mobileOnboarding.onWalkGesture();
 
 let catalog: Artwork[] = [];
 let artistRooms: ArtistRoom[] = [];

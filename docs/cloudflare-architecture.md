@@ -65,6 +65,7 @@ abarthmad-client.naiamstudio.com:
 | **D1** | database `naiam-art-museum` (`5a668e7f-7d6e-4689-b5ec-61f9dfc70b5e`) | `users`, `artists` (rooms), `artworks`, `sessions`, `invites`, `login_attempts`. Schema in `db/schema.sql`, demo seed in `db/seed.sql` (8 artist rooms, 35 public-domain works). |
 | **Workers KV** | namespace `naiam-art-museum-images` (`70704270587347a9bee9838097f5ff3d`), binding `IMAGES_KV` | Painting uploads **for now** (see R2 note below). |
 | **R2** | bucket `naiam-art-museum-artworks` — **not created yet** | Intended home for painting uploads. Creation failed with API error `10042: Please enable R2 through the Cloudflare Dashboard.` Ethan must enable R2 once in the dashboard (may ask for a payment method; free tier covers this scale). Then create the bucket and add the `IMAGES` r2 binding (commented in `wrangler.toml`); the API prefers R2 automatically and still reads older KV objects, so no migration is needed. |
+| **Turnstile** | widget `Vanguardiart panel` (managed; domains `vanguardiart.naiamstudio.com`, `naiam-art-museum.pages.dev`, `localhost`) | Anti brute-force captcha on `/panel` sign-in and invite acceptance. Site key is public (`TURNSTILE_SITE_KEY` plain-text Pages env var, served via `GET /api/config`); secret key lives only as the encrypted `TURNSTILE_SECRET_KEY` Pages env var (production + preview) — never in this repo. |
 | **Auth** | email + password in the API (see below) | **Cloudflare Access is not enabled** on the account (`access.api.error.not_enabled`), so it was not faked. Access can later be layered in front of `/panel` as an extra gate once Ethan enables Zero Trust and picks a team domain/plan. |
 
 Bindings are declared in `wrangler.toml` (no secrets in the repo) and set
@@ -78,6 +79,22 @@ on the Pages project for both production and preview environments.
 - Every mutation requires the `x-naiam-admin: 1` header and a same-origin
   `Origin` (CSRF guard). Login is rate-limited (10 failures / 15 min per
   email or IP).
+- Sign-in and invite acceptance require Cloudflare Turnstile (added
+  2026-12-14): the Entrar/Create-account button stays disabled until the
+  widget issues a token, and the API verifies it server-side via
+  `siteverify` **before** any password/invite check, so brute-force
+  attempts never reach the credential oracle. Fail closed: a missing
+  `TURNSTILE_SECRET_KEY` returns a 500 config error, never a bypass.
+  Captcha failures are not recorded in `login_attempts` (otherwise an
+  attacker failing captchas could lock someone else's account via the
+  rate limit). A minimal CSP for `/panel` only lives in
+  `public/_headers` and allows `challenges.cloudflare.com`.
+- Turnstile rotation: create a new widget (or rotate the secret in the
+  Cloudflare dashboard → Turnstile → `Vanguardiart panel`), then update
+  `TURNSTILE_SECRET_KEY` (secret_text) and, if the site key changed,
+  `TURNSTILE_SITE_KEY` (plain_text) in the Pages project
+  `naiam-art-museum` environment variables for **both** production and
+  preview, and redeploy. Existing sessions are unaffected.
 - `admin`: create/delete artist rooms, invite users, assign rooms,
   edit any artwork, delete/disable users.
 - `artist`: read/write only artworks where `artworks.artist_id` equals
@@ -99,12 +116,13 @@ Artists accept the link, set a password, and manage only their room.
 ## API
 
 ```
+GET    /api/config               public: front-end config (Turnstile site key)
 GET    /api/locale               public: Cloudflare country + suggested language (es/en)
 GET    /api/catalog              public: artists + artworks (visitor)
 GET    /api/images/<key>         public: uploaded painting image
 GET    /api/health               public: liveness + storage backend
-POST   /api/auth/login           email + password -> session cookie
-POST   /api/auth/accept-invite   one-time invite token -> account + session
+POST   /api/auth/login           email + password + Turnstile token -> session cookie
+POST   /api/auth/accept-invite   invite token + Turnstile token -> account + session
 POST   /api/auth/logout
 GET    /api/me                   current user + role + assigned room
 POST   /api/artists              admin: create artist room
@@ -261,3 +279,12 @@ with no placeholder or gap anywhere.
   works (e.g. Klimt) — reproductions are public domain per upstream with
   sources linked on each card, but they are not covered by the MIT code
   license.
+
+## Mobile onboarding
+
+First touch visit shows a sequential 3-step overlay (walk joystick ->
+drag right to look -> tap artwork), one gesture per step with progress
+dots, Skip/Next, and completion remembered in localStorage
+(`vanguardiart.mobileOnboarding.v2`); the navbar ? button replays it.
+Completing a gesture advances only that step — the first joystick push
+must not close the whole overlay or the look step is never seen.

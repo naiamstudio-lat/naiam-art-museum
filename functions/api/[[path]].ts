@@ -15,7 +15,8 @@
  * Auth: email + password (PBKDF2-HMAC-SHA256 via WebCrypto), opaque
  * session tokens stored hashed in D1, HttpOnly Secure SameSite=Lax
  * cookies, same-origin + custom-header CSRF checks on every mutation,
- * and login rate limiting. Cloudflare Access was not enabled on the
+ * login rate limiting, and Cloudflare Turnstile verification before
+ * any password check (anti brute-force). Cloudflare Access was not enabled on the
  * account, so this ships instead of faking Access; Access can later be
  * layered in front of /panel as an extra gate.
  *
@@ -67,6 +68,11 @@ interface Env {
   DB: D1Database;
   IMAGES_KV?: KVNamespace;
   IMAGES?: R2Bucket;
+  // Cloudflare Turnstile (anti brute-force on /panel sign-in). The site
+  // key is public and served via GET /api/config; the secret key lives
+  // only as an encrypted Pages env var — never in this repo.
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
 }
 interface Context {
   request: Request & { cf?: { country?: string } };
@@ -271,6 +277,57 @@ async function loginRateLimited(env: Env, email: string, ip: string): Promise<bo
     .bind(email, ip, since)
     .first<{ n: number }>();
   return (row?.n ?? 0) >= 10;
+}
+
+/**
+ * Cloudflare Turnstile verification for sign-in and invite acceptance.
+ * Runs BEFORE any password/invite check so brute-force attempts never
+ * reach the credential oracle. Fail closed: a missing secret is a
+ * config error (500), never a silent bypass; a missing/invalid token
+ * is a generic captcha failure. Captcha failures are deliberately not
+ * recorded in login_attempts, so an attacker failing captchas with
+ * someone else's email cannot lock that account out via the rate limit.
+ */
+async function verifyTurnstile(
+  env: Env,
+  token: unknown,
+  ip: string,
+  action: string,
+): Promise<'ok' | 'failed' | 'config'> {
+  const secret = env.TURNSTILE_SECRET_KEY;
+  if (!secret) return 'config';
+  if (typeof token !== 'string' || token.length < 10 || token.length > 2048) return 'failed';
+  try {
+    const body = new URLSearchParams({
+      secret,
+      response: token,
+      idempotency_key: crypto.randomUUID(),
+    });
+    if (ip && ip !== 'unknown') body.set('remoteip', ip);
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    if (!response.ok) return 'failed';
+    const data = (await response.json().catch(() => null)) as {
+      success?: boolean;
+      hostname?: string;
+      action?: string;
+    } | null;
+    if (!data || data.success !== true) return 'failed';
+    if (data.hostname && !OWN_HOSTS.has(data.hostname) && data.hostname !== 'localhost') return 'failed';
+    if (data.action && data.action !== action) return 'failed';
+    return 'ok';
+  } catch {
+    return 'failed';
+  }
+}
+
+function captchaGate(result: 'ok' | 'failed' | 'config'): Response | null {
+  if (result === 'ok') return null;
+  if (result === 'config') return json({ error: 'captcha is not configured', code: 'captcha_config' }, 500);
+  return json({ error: 'captcha verification failed', code: 'captcha_failed' }, 403);
 }
 
 // ---------------------------------------------------------------- limits
@@ -652,6 +709,11 @@ export async function onRequest(context: Context): Promise<Response> {
 
   try {
     // ---- public ------------------------------------------------------
+    if (method === 'GET' && path === '/api/config') {
+      // Public front-end config. The Turnstile site key is public by
+      // design; the secret key never leaves the server.
+      return json({ turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? null });
+    }
     if (method === 'GET' && path === '/api/locale') {
       // Behind the vanguardiart.naiamstudio.com proxy Worker the subrequest
       // to pages.dev may lose the visitor country, so the proxy forwards it
@@ -729,10 +791,14 @@ export async function onRequest(context: Context): Promise<Response> {
     // ---- auth --------------------------------------------------------
     if (method === 'POST' && path === '/api/auth/login') {
       if (!csrfOk(request)) return fail(403, 'csrf check failed');
-      const body = (await request.json().catch(() => ({}))) as { email?: unknown; password?: unknown };
+      const body = (await request.json().catch(() => ({}))) as {
+        email?: unknown; password?: unknown; turnstileToken?: unknown;
+      };
       const email = cleanText(body.email, 254).toLowerCase();
       const password = typeof body.password === 'string' ? body.password : '';
       const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+      const captcha = captchaGate(await verifyTurnstile(env, body.turnstileToken, ip, 'login'));
+      if (captcha) return captcha;
       if (!isEmail(email) || !password) return fail(400, 'email and password required');
       if (await loginRateLimited(env, email, ip)) return fail(429, 'too many failed attempts, try again in 15 minutes');
       const user = await env.DB.prepare(
@@ -756,8 +822,11 @@ export async function onRequest(context: Context): Promise<Response> {
     if (method === 'POST' && path === '/api/auth/accept-invite') {
       if (!csrfOk(request)) return fail(403, 'csrf check failed');
       const body = (await request.json().catch(() => ({}))) as {
-        token?: unknown; email?: unknown; name?: unknown; password?: unknown;
+        token?: unknown; email?: unknown; name?: unknown; password?: unknown; turnstileToken?: unknown;
       };
+      const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+      const captcha = captchaGate(await verifyTurnstile(env, body.turnstileToken, ip, 'invite'));
+      if (captcha) return captcha;
       const token = cleanText(body.token, 200);
       const password = typeof body.password === 'string' ? body.password : '';
       if (!token) return fail(400, 'invite token required');

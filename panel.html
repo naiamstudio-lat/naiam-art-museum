@@ -39,6 +39,14 @@
       button, .button { border:1px solid var(--line); background:var(--panel2); color:var(--ink); border-radius:999px; padding:.5rem 1rem; font:inherit; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
       button:hover, .button:hover { border-color:var(--mint); color:var(--mint); }
       button.primary { background:var(--mint); border-color:var(--mint); color:#04241d; }
+      button:disabled { opacity:.45; cursor:not-allowed; }
+      button:disabled:hover { border-color:var(--line); color:var(--ink); filter:none; }
+      button.primary:disabled:hover { color:#04241d; }
+      .turnstile-wrap { margin:1rem 0; display:grid; gap:.45rem; justify-items:center; }
+      .turnstile-note { margin:0; text-align:center; }
+      .turnstile-note:empty { display:none; }
+      .turnstile-mount { width:100%; max-width:25rem; min-height:4.1rem; display:flex; justify-content:center; }
+      .form-error { color:#fda4af; margin:.2rem 0 .8rem; font-weight:600; }
       button.primary:hover { color:#04241d; filter:brightness(1.08); }
       button.danger:hover { border-color:#fb7185; color:#fb7185; }
       .row { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; }

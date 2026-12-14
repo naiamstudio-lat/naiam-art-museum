@@ -11,7 +11,7 @@
 
 import '@fontsource/dancing-script/latin-600.css';
 import { formatPrice, marketplaceOf, PRICE_CURRENCIES } from '../marketplace';
-import { detectCountryLanguage, locale, onLanguageChange } from '../i18n/language';
+import { detectCountryLanguage, language, locale, onLanguageChange } from '../i18n/language';
 import { createLanguageToggle } from '../i18n/LanguageToggle';
 import { t } from '../i18n/strings';
 
@@ -133,6 +133,116 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, classN
   if (text !== undefined) node.textContent = text;
   if (className) node.className = className;
   return node;
+}
+
+
+/**
+ * Cloudflare Turnstile (anti brute-force) for sign-in and invite
+ * acceptance. The submit button stays disabled until Turnstile issues
+ * a token; the server verifies that token before any password check.
+ * The site key is public and comes from GET /api/config; the secret
+ * key never reaches the browser.
+ */
+interface TurnstileApi {
+  render(element: HTMLElement, options: Record<string, unknown>): string;
+  reset(widgetId?: string): void;
+  remove(widgetId?: string): void;
+}
+
+let turnstileScript: Promise<TurnstileApi> | null = null;
+let turnstileSiteKey: Promise<string | null> | null = null;
+
+function loadTurnstile(): Promise<TurnstileApi> {
+  turnstileScript ??= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => {
+      const api = (window as unknown as { turnstile?: TurnstileApi }).turnstile;
+      if (api) resolve(api);
+      else reject(new Error('turnstile unavailable'));
+    };
+    script.onerror = () => reject(new Error('turnstile unavailable'));
+    document.head.append(script);
+  });
+  return turnstileScript;
+}
+
+function fetchTurnstileSiteKey(): Promise<string | null> {
+  turnstileSiteKey ??= apiJson<{ turnstileSiteKey: string | null }>('config')
+    .then((data) => data.turnstileSiteKey)
+    .catch(() => null);
+  return turnstileSiteKey;
+}
+
+interface CaptchaBlock {
+  element: HTMLElement;
+  token: () => string;
+  reset: () => void;
+}
+
+function captchaBlock(action: 'login' | 'invite', submit: HTMLButtonElement): CaptchaBlock {
+  const wrap = el('div', undefined, 'turnstile-wrap');
+  const note = el('p', t().panel.captchaNote, 'muted small turnstile-note');
+  note.setAttribute('aria-live', 'polite');
+  const mount = el('div', undefined, 'turnstile-mount');
+  wrap.append(note, mount);
+  let token = '';
+  let widgetId: string | undefined;
+  let api: TurnstileApi | null = null;
+  submit.disabled = true;
+
+  const clear = (message: string) => {
+    token = '';
+    submit.disabled = true;
+    note.textContent = message;
+  };
+
+  void (async () => {
+    try {
+      const [sitekey, loaded] = await Promise.all([fetchTurnstileSiteKey(), loadTurnstile()]);
+      if (!sitekey) throw new Error('turnstile not configured');
+      api = loaded;
+      if (!mount.isConnected) return;
+      widgetId = api.render(mount, {
+        sitekey,
+        action,
+        theme: 'dark',
+        language: language(),
+        size: 'flexible',
+        callback: (value: string) => {
+          token = value;
+          submit.disabled = false;
+          note.textContent = '';
+        },
+        'expired-callback': () => clear(t().panel.captchaExpired),
+        'timeout-callback': () => clear(t().panel.captchaExpired),
+        'error-callback': () => clear(t().panel.captchaError),
+      });
+    } catch {
+      clear(t().panel.captchaUnavailable);
+    }
+  })();
+
+  return {
+    element: wrap,
+    token: () => token,
+    reset: () => {
+      clear(t().panel.captchaNote);
+      try {
+        if (api && widgetId) api.reset(widgetId);
+      } catch {
+        // Widget already gone (re-render): a fresh one mounts with the card.
+      }
+    },
+  };
+}
+
+function captchaErrorMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : '';
+  if (message.includes('captcha')) return t().panel.captchaFailed;
+  return message || fallback;
 }
 
 function previewRoomLink(artistId: string): HTMLAnchorElement {
@@ -361,17 +471,27 @@ function loginCard(): HTMLElement {
   grid.append(field(t().panel.email, email), field(t().panel.password, password));
   const submit = el('button', t().panel.signIn, 'primary');
   submit.type = 'submit';
+  const captcha = captchaBlock('login', submit);
+  const formError = el('p', '', 'form-error');
+  formError.hidden = true;
+  formError.setAttribute('aria-live', 'polite');
   const row = el('div', undefined, 'row');
   row.append(submit);
-  form.append(grid, row);
+  form.append(grid, captcha.element, formError, row);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (!captcha.token()) return;
     submit.disabled = true;
+    formError.hidden = true;
     try {
       const data = await apiJson<{ user: UserInfo }>('auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: email.value.trim(), password: password.value }),
+        body: JSON.stringify({
+          email: email.value.trim(),
+          password: password.value,
+          turnstileToken: captcha.token(),
+        }),
       });
       me = data.user;
       statusMessage = t().panel.welcomeBack(me.name);
@@ -379,8 +499,11 @@ function loginCard(): HTMLElement {
       await refresh();
       render();
     } catch (error) {
-      statusMessage = error instanceof Error ? error.message : 'Sign in failed.';
-      render();
+      // Keep the typed fields; only the captcha token is single-use,
+      // so reset the widget and require a fresh check to retry.
+      formError.textContent = captchaErrorMessage(error, 'Sign in failed.');
+      formError.hidden = false;
+      captcha.reset();
     }
   });
   card.append(form);
@@ -408,17 +531,29 @@ function acceptInviteCard(token: string): HTMLElement {
   grid.append(field(t().panel.name, name), field(t().panel.inviteEmail, email), field(t().panel.newPassword, password));
   const submit = el('button', t().panel.createAccount, 'primary');
   submit.type = 'submit';
+  const captcha = captchaBlock('invite', submit);
+  const formError = el('p', '', 'form-error');
+  formError.hidden = true;
+  formError.setAttribute('aria-live', 'polite');
   const row = el('div', undefined, 'row');
   row.append(submit);
-  form.append(grid, row);
+  form.append(grid, captcha.element, formError, row);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (!captcha.token()) return;
     submit.disabled = true;
+    formError.hidden = true;
     try {
       const data = await apiJson<{ user: UserInfo }>('auth/accept-invite', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token, name: name.value.trim(), email: email.value.trim(), password: password.value }),
+        body: JSON.stringify({
+          token,
+          name: name.value.trim(),
+          email: email.value.trim(),
+          password: password.value,
+          turnstileToken: captcha.token(),
+        }),
       });
       me = data.user;
       myLimits = (await apiJson<{ limits?: LimitsInfo }>('me').catch((): { limits?: LimitsInfo } => ({}))).limits ?? null;
@@ -427,8 +562,9 @@ function acceptInviteCard(token: string): HTMLElement {
       await refresh();
       render();
     } catch (error) {
-      statusMessage = error instanceof Error ? error.message : 'Could not accept the invite.';
-      render();
+      formError.textContent = captchaErrorMessage(error, 'Could not accept the invite.');
+      formError.hidden = false;
+      captcha.reset();
     }
   });
   card.append(form);

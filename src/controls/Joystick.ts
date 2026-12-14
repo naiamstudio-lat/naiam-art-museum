@@ -12,6 +12,9 @@ export class Joystick {
   /** Called once the visitor first pushes the joystick far enough to walk. */
   onFirstMove: (() => void) | null = null;
 
+  /** Called on every push far enough to walk (onboarding step checks). */
+  onMove: (() => void) | null = null;
+
   private readonly element: HTMLDivElement;
   private readonly knob: HTMLDivElement;
   private readonly label: HTMLDivElement;
@@ -86,10 +89,13 @@ export class Joystick {
     const scale = magnitude < DEAD_ZONE ? 0 : (magnitude - DEAD_ZONE) / (1 - DEAD_ZONE) / magnitude;
     this.value.x = (dx / maxDistance) * scale;
     this.value.y = (-dy / maxDistance) * scale;
-    if (!this.hasMoved && magnitude > 0.35) {
-      this.hasMoved = true;
-      this.element.classList.add('is-used');
-      this.onFirstMove?.();
+    if (magnitude > 0.35) {
+      this.onMove?.();
+      if (!this.hasMoved) {
+        this.hasMoved = true;
+        this.element.classList.add('is-used');
+        this.onFirstMove?.();
+      }
     }
   }
 

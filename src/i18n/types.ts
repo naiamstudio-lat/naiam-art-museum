@@ -72,6 +72,9 @@ export interface Strings {
     look: string;
     tapArtwork: string;
     dismiss: string;
+    next: string;
+    skip: string;
+    stepOf: (step: number, total: number) => string;
     label: string;
   };
   hint: { title: string; help: string; escBefore: string; escAfter: string };
@@ -110,6 +113,11 @@ export interface Strings {
     email: string;
     password: string;
     signIn: string;
+    captchaNote: string;
+    captchaExpired: string;
+    captchaError: string;
+    captchaFailed: string;
+    captchaUnavailable: string;
     welcomeBack: (name: string) => string;
     inviteTitle: string;
     inviteLead: string;
