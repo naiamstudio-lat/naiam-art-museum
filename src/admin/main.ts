@@ -197,7 +197,7 @@ function render(): void {
   const logo = el('img');
   logo.src = `${base}naiam-logo.png`;
   logo.alt = 'Naiam Studio';
-  header.append(logo, el('h1', 'Naiam Art Museum — Artist Admin'));
+  header.append(logo, el('h1', 'Vanguardiart — Artist Admin'));
   const nav = el('nav');
   const museumLink = el('a', 'Open the museum', 'button');
   museumLink.href = base;
@@ -236,7 +236,7 @@ function render(): void {
 
   const footer = el('p', undefined, 'muted small');
   footer.innerHTML =
-    'By <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com · Built on <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum by zDarius21</a> (MIT). Backend: Cloudflare Pages Functions + D1 + image storage.';
+    'Vanguardiart by <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com · Built on <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum by zDarius21</a> (MIT). Backend: Cloudflare Pages Functions + D1 + image storage.';
   main.append(footer);
   root.append(header, main);
 }
@@ -301,7 +301,7 @@ function loginCard(): HTMLElement {
 function acceptInviteCard(token: string): HTMLElement {
   const card = el('section', undefined, 'card');
   card.append(el('h2', 'Accept your invite'));
-  card.append(el('p', 'Create your account to manage your room in the Naiam Art Museum. The invite link works once.', 'muted'));
+  card.append(el('p', 'Create your account to manage your room in Vanguardiart. The invite link works once.', 'muted'));
   const form = el('form');
   const grid = el('div', undefined, 'grid');
   const name = textInput('', 'Your name');

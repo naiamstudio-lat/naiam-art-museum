@@ -2,7 +2,7 @@ import { plural, type Strings } from '../types';
 
 export const es: Strings = {
   page: {
-    title: 'Naiam Art Museum — Museo virtual de Naiam Studio',
+    title: 'Vanguardiart — Museo de arte virtual de Naiam Studio',
     description: 'Un museo virtual 3D con recorridos guiados interactivos y acercamientos narrados a las obras.',
   },
   speech: 'es-ES',
@@ -23,7 +23,7 @@ export const es: Strings = {
       '<strong>Obras:</strong> parate en la cuerda frente a un cuadro para ver su ficha; hacé click para verlo de cerca o escuchar la audioguía narrada.',
     map: '<strong>Mapa:</strong> arriba a la derecha, o presioná M.',
     credit:
-      'Vista previa de <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com<br />Construido sobre <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum de zDarius21</a> (MIT). Las salas demo usan obras de dominio público; las fuentes están enlazadas en cada ficha.',
+      'Vanguardiart, tecnología 3D de <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com<br />Construido sobre <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum de zDarius21</a> (MIT). Las salas demo usan obras de dominio público; las fuentes están enlazadas en cada ficha.',
     back: 'Volver al museo',
   },
   directory: {

@@ -566,7 +566,13 @@ export async function onRequest(context: Context): Promise<Response> {
   try {
     // ---- public ------------------------------------------------------
     if (method === 'GET' && path === '/api/locale') {
-      const country = (request.cf?.country ?? '').toUpperCase() || null;
+      // Behind the vanguardiart.naiamstudio.com proxy Worker the subrequest
+      // to pages.dev may lose the visitor country, so the proxy forwards it
+      // in x-vanguardiart-country (it strips any client-sent value first).
+      // Direct pages.dev visitors could spoof it, but that only changes
+      // their own suggested language.
+      const forwarded = (request.headers.get('x-vanguardiart-country') ?? '').toUpperCase();
+      const country = (/^[A-Z]{2}$/.test(forwarded) ? forwarded : (request.cf?.country ?? '').toUpperCase()) || null;
       return json({
         country,
         suggestedLocale: country && SPANISH_SPEAKING_COUNTRIES.has(country) ? 'es' : 'en',

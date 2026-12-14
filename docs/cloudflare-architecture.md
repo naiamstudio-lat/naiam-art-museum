@@ -1,13 +1,35 @@
-# Cloudflare architecture — Naiam Art Museum (live backend)
+# Cloudflare architecture — Vanguardiart (live backend)
 
 Goal: real multi-user museum where an **admin assigns one room per artist**,
 each **artist manages only their own paintings**, and **visitors enter
 directly, read-only**. Everything on Cloudflare, as requested.
 
-Status: **live** on the preview at https://naiam-art-museum.pages.dev/
-(admin at `/admin`, API under `/api/*`). No `naiamstudio.com` subdomain or
-DNS has been touched; attaching a production hostname needs Ethan's
-explicit approval.
+Status: **live** at **https://vanguardiart.naiamstudio.com/** — Ethan named
+the 3D museum technology **Vanguardiart** on 2026-12-14 and approved the
+subdomain. The Pages origin https://naiam-art-museum.pages.dev/ (admin at
+`/admin`, API under `/api/*`) keeps working as fallback; canonical/OG URLs
+point to the subdomain.
+
+## Subdomain serving (Worker proxy pattern)
+
+`naiamstudio.com` is flagged as a banned domain for Pages custom-domain
+attachment, so `vanguardiart.naiamstudio.com` cannot attach to the Pages
+project directly. Instead, mirroring naiamstudio.com and
+abarthmad-client.naiamstudio.com:
+
+- DNS: proxied CNAME `vanguardiart` -> `naiam-art-museum.pages.dev`
+  (one-level subdomain, covered by free Universal SSL).
+- Worker `vanguardiart-proxy` (source: `cloudflare/vanguardiart-proxy.js`)
+  with route `vanguardiart.naiamstudio.com/*` proxies path/query/method/
+  headers/cookies to the Pages origin and rewrites `Location` headers
+  from pages.dev back to the subdomain.
+- The proxy strips any client-sent `x-vanguardiart-country` header and
+  sets it from `request.cf.country`; `/api/locale` prefers that header so
+  Spanish/English auto-detection keeps working through the proxy. Direct
+  pages.dev visitors could spoof the header, but that only changes their
+  own suggested language.
+- If the banned-domain appeal succeeds, the hostname can attach directly
+  to Pages and this Worker/DNS workaround can be retired.
 
 ## Pieces (provisioned 2026-12-14)
 

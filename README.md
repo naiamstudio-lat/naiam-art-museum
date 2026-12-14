@@ -1,6 +1,9 @@
-# Naiam Art Museum
+# Vanguardiart
 
-**An immersive 3D virtual art museum in the browser, by [Naiam Studio](https://naiamstudio.com) — naiamstudio.com**
+**Vanguardiart is Naiam Studio's 3D technology for immersive virtual art museums in the browser, by [Naiam Studio](https://naiamstudio.com) — naiamstudio.com**
+
+Live at **https://vanguardiart.naiamstudio.com/** (Cloudflare Pages origin:
+https://naiam-art-museum.pages.dev/, kept working as fallback).
 
 Visitors land **straight inside the museum**: no start screen, no route builder.
 Each room belongs to **one artist**; walk through the doors to visit the next

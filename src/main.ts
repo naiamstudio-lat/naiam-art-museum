@@ -76,7 +76,7 @@ header.className = 'naiam-header';
 header.innerHTML = `
   <a class="naiam-header__brand" href="https://naiamstudio.com" target="_blank" rel="noopener">
     <img src="${import.meta.env.BASE_URL}naiam-logo.png" alt="Naiam Studio" />
-    <span>Naiam Art Museum</span>
+    <span>Vanguardiart</span>
   </a>
   <p class="naiam-header__room" aria-live="polite"></p>
   <nav class="naiam-header__actions">
