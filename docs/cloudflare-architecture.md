@@ -14,7 +14,12 @@ vanguardiart.com. The legacy subdomain
 https://vanguardiart.naiamstudio.com/ (Worker proxy, below) and the Pages
 origin https://naiam-art-museum.pages.dev/ (panel at `/panel`, API under
 `/api/*`) keep working; redirecting the subdomain to the new domain is
-Ethan's pending decision.
+Ethan's pending decision. Interim note: the apex Pages custom-domain
+validation (added before zone activation) stayed pending after the zone
+activated, so Worker `vanguardiart-com-proxy`
+(`cloudflare/vanguardiart-com-proxy.js`, routes `vanguardiart.com/*` +
+`www.vanguardiart.com/*`, www 301s to apex) serves the apex meanwhile;
+remove its routes once the apex Pages domain reports active.
 
 ## Subdomain serving (Worker proxy pattern)
 
