@@ -187,5 +187,12 @@ export const en: Strings = {
     newRoomHiddenNote: 'New rooms start hidden: visitors will not see this room until you publish it with the Publish room button.',
     roomStatusSaved: (name, published) => published ? `Room of ${name} is now published.` : `Room of ${name} is now hidden from visitors.`,
     previewRoom: 'Preview',
+    artistPhotoLabel: 'Artist photo',
+    artistPhotoHelp: 'Shown on the central sign in the room, to the right of the name, and in the artist directory. A square or portrait photo works best.',
+    uploadArtistPhoto: 'Upload photo',
+    removeArtistPhoto: 'Remove photo',
+    artistPhotoSaved: 'Artist photo saved — it now shows on the room sign.',
+    artistPhotoRemoved: 'Artist photo removed.',
+    artistPhotoAlt: (name) => `Photo of ${name}`,
   },
 };

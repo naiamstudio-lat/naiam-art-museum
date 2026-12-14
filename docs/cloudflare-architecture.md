@@ -196,6 +196,17 @@ clickable and is not in the guided tour. Canvas texture (1536×1024)
 wraps long names and supports accents/ñ; it redraws on language
 change. Migration: `db/migrations/2026-12-14-exhibition-title.sql`.
 
+Artist profile photo (`artists.photo_key`, migration
+`db/migrations/2026-12-14-artist-photo.sql`): uploaded in `/panel`
+(artist own room, admin any; `POST/DELETE /api/artists/:id/photo`,
+stored under `artists/<id>/` in R2/KV like artwork images, counted by
+the storage gauge, hidden-room photos 404 to visitors). When a photo
+exists, the sign shows the artist name in two lines (first name / last
+name) with the photo in a circle at the right of that column, and the
+directory/panel show a thumbnail. With **no photo, nothing is shown in
+its place** — the name stays on one centered line, exactly as before,
+with no placeholder or gap anywhere.
+
 ## Catalogue card, technique/date & room publication
 
 - Tapping/clicking a painting opens a cream catalogue/placard card:

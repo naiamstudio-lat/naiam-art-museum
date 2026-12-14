@@ -226,7 +226,21 @@ async function createMuseum(): Promise<void> {
     name.textContent = roomTitle(plan);
     const bio = document.createElement('span');
     bio.textContent = artistRoomBio(plan.artist);
-    button.append(name, bio);
+    const text = document.createElement('span');
+    text.className = 'naiam-artists__text';
+    text.append(name, bio);
+    // Artist photo thumbnail only when the artist uploaded one;
+    // otherwise the entry is plain text, no empty avatar.
+    if (plan.artist.photo) {
+      const photo = document.createElement('img');
+      photo.className = 'naiam-artists__photo';
+      photo.src = plan.artist.photo;
+      photo.alt = '';
+      photo.loading = 'lazy';
+      button.append(photo, text);
+    } else {
+      button.append(text);
+    }
     button.addEventListener('click', () => {
       const start = rooms.startOf(index);
       museum.camera.position.set(start.position.x, settings.camera.eyeHeight, start.position.z);

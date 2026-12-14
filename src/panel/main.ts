@@ -24,6 +24,7 @@ interface Artist {
   maxArtworks?: number;
   maxUploadMb?: number;
   exhibitionTitle?: string;
+  photo?: string;
   isPublished?: boolean;
 }
 
@@ -139,6 +140,66 @@ function previewRoomLink(artistId: string): HTMLAnchorElement {
   link.target = '_blank';
   link.rel = 'noopener';
   return link;
+}
+
+/**
+ * Artist profile photo upload (own room for artists, any room for the
+ * admin; enforced server-side). With no photo there is deliberately
+ * no placeholder avatar — just the upload control.
+ */
+function artistPhotoBlock(artist: Artist): HTMLElement {
+  const block = el('div', undefined, 'artist-photo');
+  const heading = el('strong', t().admin.artistPhotoLabel);
+  block.append(heading);
+  if (artist.photo) {
+    const img = el('img', undefined, 'artist-photo__img');
+    img.src = artist.photo.startsWith('/') || artist.photo.startsWith('http') ? artist.photo : base + artist.photo;
+    img.alt = t().admin.artistPhotoAlt(artist.name);
+    block.append(img);
+  }
+  block.append(el('p', t().admin.artistPhotoHelp, 'muted small'));
+  const file = el('input');
+  file.type = 'file';
+  file.accept = 'image/jpeg,image/png,image/webp,image/avif,image/gif';
+  const upload = el('button', t().admin.uploadArtistPhoto);
+  upload.type = 'button';
+  upload.addEventListener('click', async () => {
+    const chosen = file.files?.[0];
+    if (!chosen) {
+      file.click();
+      return;
+    }
+    upload.disabled = true;
+    const body = new FormData();
+    body.set('photo', chosen);
+    try {
+      await apiJson(`artists/${encodeURIComponent(artist.id)}/photo`, { method: 'POST', body });
+      statusMessage = t().admin.artistPhotoSaved;
+      await refresh();
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Upload failed.';
+    }
+    render();
+  });
+  const row = el('div', undefined, 'row');
+  row.append(file, upload);
+  if (artist.photo) {
+    const remove = el('button', t().admin.removeArtistPhoto, 'danger');
+    remove.type = 'button';
+    remove.addEventListener('click', async () => {
+      try {
+        await apiJson(`artists/${encodeURIComponent(artist.id)}/photo`, { method: 'DELETE' });
+        statusMessage = t().admin.artistPhotoRemoved;
+        await refresh();
+      } catch (error) {
+        statusMessage = error instanceof Error ? error.message : 'Remove failed.';
+      }
+      render();
+    });
+    row.append(remove);
+  }
+  block.append(row);
+  return block;
 }
 
 function artistName(id: string): string {
@@ -389,6 +450,7 @@ function myRoomCard(): HTMLElement {
     ),
   );
   card.append(previewRoomLink(mine.id));
+  card.append(artistPhotoBlock(mine));
   if (myLimits) {
     card.append(
       el(
@@ -602,8 +664,16 @@ function artistsCard(): HTMLElement {
       }
       render();
     });
+    const nameRow = el('div', undefined, 'artist-name-row');
+    if (artist.photo) {
+      const thumb = el('img', undefined, 'artist-photo__img artist-photo__img--small');
+      thumb.src = artist.photo.startsWith('/') || artist.photo.startsWith('http') ? artist.photo : base + artist.photo;
+      thumb.alt = t().admin.artistPhotoAlt(artist.name);
+      nameRow.append(thumb);
+    }
+    nameRow.append(el('strong', artist.name));
     box.append(
-      el('strong', artist.name),
+      nameRow,
       statusBadge,
       togglePublish,
       previewRoomLink(artist.id),
@@ -675,6 +745,7 @@ function artistsCard(): HTMLElement {
       render();
     });
     box.append(field(t().admin.exhibitionTitleLabel, exhibitionTitle), saveTitle);
+    box.append(artistPhotoBlock(artist));
     const remove = el('button', 'Delete room', 'danger');
     remove.addEventListener('click', async () => {
       if (!confirm(`Delete the room of ${artist.name} and all its paintings? This cannot be undone.`)) return;

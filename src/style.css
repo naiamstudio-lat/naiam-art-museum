@@ -1967,13 +1967,18 @@ button.pill[aria-pressed='true']:hover {
 .naiam-artists { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.55rem; }
 .naiam-artists__item {
   width: 100%; text-align: left; cursor: pointer;
-  display: grid; gap: 0.15rem;
+  display: flex; align-items: center; gap: 0.8rem;
   background: #171724; color: #ececf4;
   border: 1px solid rgb(167 139 250 / 0.35); border-radius: 12px;
   padding: 0.75rem 0.95rem; font: inherit;
 }
 .naiam-artists__item:hover { border-color: #2ee6c8; }
 .naiam-artists__item span { color: #a7a7bd; font-size: 0.88rem; }
+.naiam-artists__text { display: grid; gap: 0.15rem; min-width: 0; }
+.naiam-artists__photo {
+  width: 3rem; height: 3rem; flex: none; object-fit: cover;
+  border-radius: 50%; border: 2px solid rgb(46 230 200 / 0.65);
+}
 
 @media (max-width: 640px) {
   .naiam-header { gap: 0.45rem 0.55rem; flex-wrap: wrap; }

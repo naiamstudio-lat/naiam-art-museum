@@ -8,7 +8,11 @@ import { WALL_AXES, type RoomBounds, type WallId } from '../scene/Room';
  * "El despertar Ikira" preview: a framed dark panel standing in the
  * middle of the room, facing the entrance, with the exhibition title
  * large and the artist name below (artist name alone when no
- * exhibition title is set). The artist/exhibition is the focus:
+ * exhibition title is set). When the artist uploaded a profile photo,
+ * the name splits into two lines (first name / last name) with the
+ * photo in a circle at the right of that column; with no photo the
+ * name stays on one centered line, exactly as before — nothing is
+ * shown in the photo's place. The artist/exhibition is the focus:
  * branding lives only in a small footer signature at the bottom
  * ("Vanguardiart" in script, then "by" + the Naiam Studio logo),
  * like an artist signing the corner of a canvas. It is furniture,
@@ -77,11 +81,27 @@ export function createTitlePanel(
   group.add(front, back);
 
   let disposed = false;
+  let photoImage: HTMLImageElement | null = null;
   const redraw = () => {
-    drawPanel(ctx, artist, part);
+    drawPanel(ctx, artist, part, photoImage);
     texture.needsUpdate = true;
   };
   redraw();
+  // Artist profile photo loads async (same-origin API image); the sign
+  // first draws the clean one-line name, then redraws in the two-line
+  // name + photo layout once the photo arrives. A failed load keeps
+  // the one-line layout — never a placeholder.
+  if (artist.photo) {
+    const image = new Image();
+    image.onload = () => {
+      photoImage = image;
+      if (!disposed) redraw();
+    };
+    image.onerror = () => {
+      photoImage = null;
+    };
+    image.src = artist.photo;
+  }
   // Redraw once the signature font and the footer logo are ready, so
   // the footer never sticks with a fallback font or a missing logo.
   void footerAssetsReady().then(() => {
@@ -114,7 +134,12 @@ export function createTitlePanel(
   };
 }
 
-function drawPanel(ctx: CanvasRenderingContext2D, artist: ArtistRoom, part: number | undefined): void {
+function drawPanel(
+  ctx: CanvasRenderingContext2D,
+  artist: ArtistRoom,
+  part: number | undefined,
+  photo: HTMLImageElement | null,
+): void {
   const { width, height } = ctx.canvas;
   ctx.fillStyle = '#0b0b14';
   ctx.fillRect(0, 0, width, height);
@@ -129,44 +154,153 @@ function drawPanel(ctx: CanvasRenderingContext2D, artist: ArtistRoom, part: numb
 
   ctx.textAlign = 'center';
 
-  const artistName = artistRoomName(artist) + (part === undefined ? '' : ` ${['I', 'II', 'III', 'IV', 'V'][part] ?? part + 1}`);
+  const partSuffix = part === undefined ? '' : ` ${['I', 'II', 'III', 'IV', 'V'][part] ?? part + 1}`;
+  const artistName = artistRoomName(artist) + partSuffix;
   const exhibition = artist.exhibitionTitle?.trim();
-  const title = exhibition || artistName;
-  const subtitle = exhibition ? artistName : '';
+  const contentBottom = height - FOOTER_HEIGHT;
 
-  ctx.fillStyle = '#f4f4f8';
-  const titleLines = wrapText(ctx, title, width - 260, (size) => `italic 600 ${size}px "Cormorant Garamond", Georgia, serif`, 150, 64);
-  // Center the title in the area above the footer signature.
-  let y = (height - FOOTER_HEIGHT) / 2 - ((titleLines.lines.length - 1) * titleLines.lineHeight) / 2 + titleLines.size * 0.35;
-  for (const line of titleLines.lines) {
-    ctx.fillText(line, width / 2, y);
-    y += titleLines.lineHeight;
-  }
-
-  if (subtitle) {
-    ctx.fillStyle = '#d8d8e6';
-    ctx.font = '600 58px "Source Sans 3", system-ui, sans-serif';
-    const lines = wrapText(ctx, subtitle, width - 300, () => ctx.font, 58, 40);
-    let subY = y + 64;
-    for (const line of lines.lines) {
-      ctx.fillText(line, width / 2, subY);
-      subY += lines.lineHeight;
+  if (exhibition) {
+    // Exhibition title is the protagonist, centered in the upper area;
+    // the artist block sits below it.
+    ctx.fillStyle = '#f4f4f8';
+    const titleLines = wrapText(ctx, exhibition, width - 260, (size) => `italic 600 ${size}px "Cormorant Garamond", Georgia, serif`, 150, 64);
+    const titleBlockHeight = titleLines.lines.length * titleLines.lineHeight;
+    const artistBlockHeight = photo ? 250 : 110;
+    const totalHeight = titleBlockHeight + 56 + artistBlockHeight;
+    let y = (contentBottom - totalHeight) / 2 + titleLines.size * 0.82;
+    for (const line of titleLines.lines) {
+      ctx.fillText(line, width / 2, y);
+      y += titleLines.lineHeight;
     }
-  } else {
-    const bio = artistRoomBio(artist).trim();
-    if (bio) {
-      ctx.fillStyle = '#a7a7bd';
-      ctx.font = '400 42px "Source Sans 3", system-ui, sans-serif';
-      const lines = wrapText(ctx, bio, width - 340, () => ctx.font, 42, 34, 3);
-      let bioY = y + 58;
+    const artistTop = y - titleLines.lineHeight + titleLines.size * 0.28 + 56;
+    if (photo) {
+      drawArtistBlockWithPhoto(ctx, artistName, photo, artistTop, 76, 236);
+    } else {
+      // No photo: one centered line, exactly as before.
+      ctx.fillStyle = '#d8d8e6';
+      const lines = wrapText(ctx, artistName, width - 300, (size) => `600 ${size}px "Source Sans 3", system-ui, sans-serif`, 58, 40, 2);
+      let subY = artistTop + lines.size * 0.82;
       for (const line of lines.lines) {
-        ctx.fillText(line, width / 2, bioY);
-        bioY += lines.lineHeight;
+        ctx.fillText(line, width / 2, subY);
+        subY += lines.lineHeight;
       }
     }
+  } else if (photo) {
+    // No exhibition title: the artist block is the protagonist, larger,
+    // with a shortened bio below (full bio stays in the directory).
+    const bio = artistRoomBio(artist).trim();
+    const blockHeight = 340;
+    const bioHeight = bio ? 118 : 0;
+    const top = (contentBottom - blockHeight - bioHeight) / 2;
+    drawArtistBlockWithPhoto(ctx, artistName, photo, top, 108, 330);
+    if (bio) drawBio(ctx, bio, top + blockHeight + 44, 2);
+  } else {
+    // No exhibition title, no photo: name protagonist on one line + bio.
+    ctx.fillStyle = '#f4f4f8';
+    const titleLines = wrapText(ctx, artistName, width - 260, (size) => `italic 600 ${size}px "Cormorant Garamond", Georgia, serif`, 150, 64);
+    let y = contentBottom / 2 - ((titleLines.lines.length - 1) * titleLines.lineHeight) / 2 + titleLines.size * 0.35;
+    for (const line of titleLines.lines) {
+      ctx.fillText(line, width / 2, y);
+      y += titleLines.lineHeight;
+    }
+    const bio = artistRoomBio(artist).trim();
+    if (bio) drawBio(ctx, bio, y + 16, 3);
   }
 
   drawFooter(ctx);
+}
+
+function drawBio(ctx: CanvasRenderingContext2D, bio: string, top: number, maxLines: number): void {
+  const { width } = ctx.canvas;
+  ctx.fillStyle = '#a7a7bd';
+  ctx.textAlign = 'center';
+  const lines = wrapText(ctx, bio, width - 340, (size) => `400 ${size}px "Source Sans 3", system-ui, sans-serif`, 42, 34, maxLines);
+  let y = top + lines.size * 0.82;
+  for (const line of lines.lines) {
+    ctx.fillText(line, width / 2, y);
+    y += lines.lineHeight;
+  }
+}
+
+/**
+ * Artist block when a profile photo exists: two columns — LEFT the name
+ * split in two lines (first name / last name(s), left-aligned), RIGHT
+ * the photo in a circle with a mint-to-violet ring, balanced against
+ * the two name lines. The whole block is centered on the panel.
+ */
+function drawArtistBlockWithPhoto(
+  ctx: CanvasRenderingContext2D,
+  artistName: string,
+  photo: HTMLImageElement,
+  top: number,
+  startSize: number,
+  photoDiameter: number,
+): void {
+  const { width } = ctx.canvas;
+  const [firstLine, secondLine] = splitArtistName(artistName);
+  const nameLines = secondLine ? [firstLine, secondLine] : [firstLine];
+  const gap = 54;
+  const maxNameWidth = width - 260 - photoDiameter - gap;
+
+  let size = startSize;
+  const fontFor = (value: number) => `600 ${value}px "Source Sans 3", system-ui, sans-serif`;
+  while (size > 36) {
+    ctx.font = fontFor(size);
+    if (Math.max(...nameLines.map((line) => ctx.measureText(line).width)) <= maxNameWidth) break;
+    size -= 4;
+  }
+  ctx.font = fontFor(size);
+  const nameWidth = Math.max(...nameLines.map((line) => ctx.measureText(line).width));
+  const lineHeight = size * 1.22;
+  const nameBlockHeight = nameLines.length * lineHeight;
+  const blockHeight = Math.max(photoDiameter, nameBlockHeight);
+  const blockLeft = (width - (nameWidth + gap + photoDiameter)) / 2;
+
+  ctx.fillStyle = '#e8e8f4';
+  ctx.textAlign = 'left';
+  let baseline = top + (blockHeight - nameBlockHeight) / 2 + size * 0.82;
+  for (const line of nameLines) {
+    ctx.fillText(line, blockLeft, baseline);
+    baseline += lineHeight;
+  }
+  ctx.textAlign = 'center';
+
+  drawCircularPhoto(ctx, photo, blockLeft + nameWidth + gap + photoDiameter / 2, top + blockHeight / 2, photoDiameter / 2);
+}
+
+/** "Iván Faleschini" -> ["Iván", "Faleschini"]; single names stay one line. */
+function splitArtistName(name: string): [string, string] {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return [name.trim(), ''];
+  return [parts[0], parts.slice(1).join(' ')];
+}
+
+/** Cover-cropped circular photo with a thin mint-to-violet ring. */
+function drawCircularPhoto(
+  ctx: CanvasRenderingContext2D,
+  photo: HTMLImageElement,
+  centerX: number,
+  centerY: number,
+  radius: number,
+): void {
+  const sourceSize = Math.min(photo.naturalWidth, photo.naturalHeight);
+  const sourceX = (photo.naturalWidth - sourceSize) / 2;
+  const sourceY = (photo.naturalHeight - sourceSize) / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.drawImage(photo, sourceX, sourceY, sourceSize, sourceSize, centerX - radius, centerY - radius, radius * 2, radius * 2);
+  ctx.restore();
+
+  const ring = ctx.createLinearGradient(centerX - radius, centerY - radius, centerX + radius, centerY + radius);
+  ring.addColorStop(0, '#2ee6c8');
+  ring.addColorStop(1, '#a78bfa');
+  ctx.strokeStyle = ring;
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(centerX, centerY, radius + 3, 0, Math.PI * 2);
+  ctx.stroke();
 }
 
 /**

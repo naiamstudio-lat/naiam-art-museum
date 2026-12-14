@@ -404,19 +404,22 @@ const R2_REFERENCE_LIMIT_BYTES = 10_000_000_000;
 async function kvUsage(env: Env, knownKeys: readonly string[] = []): Promise<{ count: number; bytes: number }> {
   if (!env.IMAGES_KV) return { count: 0, bytes: 0 };
   let bytes = 0;
-  let cursor: string | undefined;
   const seen = new Set<string>();
   const missingSize: string[] = [];
-  do {
-    const page = await env.IMAGES_KV.list({ prefix: 'artworks/', cursor, limit: 1000 });
-    for (const key of page.keys) {
-      seen.add(key.name);
-      const size = Number(key.metadata?.size);
-      if (Number.isFinite(size) && size > 0) bytes += size;
-      else missingSize.push(key.name);
-    }
-    cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
+  // Artwork images live under artworks/, artist profile photos under artists/.
+  for (const prefix of ['artworks/', 'artists/']) {
+    let cursor: string | undefined;
+    do {
+      const page = await env.IMAGES_KV.list({ prefix, cursor, limit: 1000 });
+      for (const key of page.keys) {
+        seen.add(key.name);
+        const size = Number(key.metadata?.size);
+        if (Number.isFinite(size) && size > 0) bytes += size;
+        else missingSize.push(key.name);
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+  }
   // KV list is eventually consistent and can lag a fresh upload by up to
   // a minute; D1 knows every referenced image key, so measure any the
   // list has not caught up with yet. Orphaned objects still show via list.
@@ -447,15 +450,17 @@ async function r2Usage(env: Env): Promise<{ count: number; bytes: number }> {
   if (!env.IMAGES) return { count: 0, bytes: 0 };
   let count = 0;
   let bytes = 0;
-  let cursor: string | undefined;
-  do {
-    const page = await env.IMAGES.list({ prefix: 'artworks/', cursor, limit: 1000 });
-    for (const object of page.objects) {
-      count++;
-      bytes += object.size;
-    }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+  for (const prefix of ['artworks/', 'artists/']) {
+    let cursor: string | undefined;
+    do {
+      const page = await env.IMAGES.list({ prefix, cursor, limit: 1000 });
+      for (const object of page.objects) {
+        count++;
+        bytes += object.size;
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+  }
   return { count, bytes };
 }
 
@@ -464,9 +469,10 @@ async function storageUsage(env: Env): Promise<Response> {
   // Count both stores when both are bound: after an R2 migration the
   // older KV objects still occupy KV until they are cleaned up.
   const known = await env.DB.prepare(
-    'SELECT image_key FROM artworks WHERE image_key IS NOT NULL',
-  ).all<{ image_key: string }>();
-  const knownKeys = known.results.map((row) => row.image_key);
+    `SELECT image_key AS k FROM artworks WHERE image_key IS NOT NULL
+     UNION ALL SELECT photo_key AS k FROM artists WHERE photo_key IS NOT NULL`,
+  ).all<{ k: string }>();
+  const knownKeys = known.results.map((row) => row.k);
   const [kv, r2] = await Promise.all([kvUsage(env, backend === 'kv' ? knownKeys : []), r2Usage(env)]);
   const count = kv.count + r2.count;
   const bytes = kv.bytes + r2.bytes;
@@ -476,10 +482,14 @@ async function storageUsage(env: Env): Promise<Response> {
   const uploaded = await env.DB.prepare(
     'SELECT COUNT(*) AS n FROM artworks WHERE image_key IS NOT NULL',
   ).first<{ n: number }>();
+  const artistPhotos = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM artists WHERE photo_key IS NOT NULL',
+  ).first<{ n: number }>().catch(() => null);
   return json({
     backend,
     imageCount: count,
     artworkImages: uploaded?.n ?? 0,
+    artistPhotos: artistPhotos?.n ?? 0,
     usedBytes: bytes,
     limitBytes,
     limitLabel:
@@ -490,7 +500,7 @@ async function storageUsage(env: Env): Promise<Response> {
     status,
     breakdown: { kv, r2 },
     checkedAt: nowIso(),
-    note: 'Counts only painting images uploaded through the panel. Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
+    note: 'Counts only images uploaded through the panel (paintings and artist profile photos). Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
   });
 }
 async function deleteImage(env: Env, key: string | null): Promise<void> {
@@ -514,6 +524,7 @@ interface ArtistRow {
   id: string; name: string; bio: string; color: string; wall: string; sort_order: number;
   max_artworks?: number | null; max_upload_mb?: number | null; exhibition_title?: string | null;
   is_published?: number | null;
+  photo_key?: string | null;
 }
 interface ArtworkRow {
   id: string; artist_id: string; title: string; title_en: string | null;
@@ -567,7 +578,7 @@ async function catalog(
   options: { scope?: string | null; preview?: string | null } = {},
 ): Promise<Response> {
   const artists = await env.DB.prepare(
-    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published FROM artists ORDER BY sort_order, name',
+    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published, photo_key FROM artists ORDER BY sort_order, name',
   ).all<ArtistRow>();
   const global = await globalLimits(env);
   const artworks = await env.DB.prepare('SELECT * FROM artworks ORDER BY sort_order, title').all<ArtworkRow>();
@@ -608,6 +619,10 @@ async function catalog(
         maxArtworks: a.max_artworks ?? global.maxArtworksPerArtist,
         maxUploadMb: Math.min(a.max_upload_mb ?? global.maxUploadMb, MAX_UPLOAD_MB_CAP),
         exhibitionTitle: a.exhibition_title ?? undefined,
+        // Profile photo URL. The catalog already filters by publication
+        // scope, so visitors only ever see photos of published rooms;
+        // the image route re-checks hidden rooms server-side.
+        photo: a.photo_key ? `/api/images/${a.photo_key}` : undefined,
         isPublished: a.is_published === 1,
       })),
       artworks: artworks.results.filter((w) => visibleIds.has(w.artist_id)).map(artworkToCatalog),
@@ -658,8 +673,10 @@ export async function onRequest(context: Context): Promise<Response> {
       // only the admin or the owning artist may fetch them.
       const owner = await env.DB.prepare(
         `SELECT a.id AS artist_id, a.is_published FROM artworks w JOIN artists a ON a.id = w.artist_id
-          WHERE w.image_key = ?`,
-      ).bind(key).first<{ artist_id: string; is_published: number }>();
+          WHERE w.image_key = ?
+         UNION ALL
+         SELECT id AS artist_id, is_published FROM artists WHERE photo_key = ?`,
+      ).bind(key, key).first<{ artist_id: string; is_published: number }>();
       if (owner && owner.is_published !== 1) {
         const viewer = await currentUser(request, env);
         if (!viewer || (viewer.role !== 'admin' && viewer.artist_id !== owner.artist_id)) {
@@ -815,6 +832,33 @@ export async function onRequest(context: Context): Promise<Response> {
       return json({ artist: { id, name, isPublished: isPublished === 1 } }, 201);
     }
 
+    const artistPhotoMatch = path.match(/^\/api\/artists\/([^/]+)\/photo$/);
+    if (artistPhotoMatch && (method === 'POST' || method === 'DELETE')) {
+      const artistId = decodeURIComponent(artistPhotoMatch[1]);
+      if (!canEditRoom(artistId)) return fail(403, 'not your room');
+      const artist = await env.DB.prepare('SELECT id, photo_key FROM artists WHERE id = ?')
+        .bind(artistId)
+        .first<{ id: string; photo_key: string | null }>();
+      if (!artist) return fail(404, 'artist room not found');
+      if (method === 'DELETE') {
+        await env.DB.prepare('UPDATE artists SET photo_key = NULL WHERE id = ?').bind(artistId).run();
+        await deleteImage(env, artist.photo_key);
+        return json({ ok: true, photo: null });
+      }
+      const form = await request.formData().catch(() => null);
+      const file = form?.get('photo') ?? form?.get('image');
+      if (!(file instanceof File) || file.size === 0) return fail(400, 'upload a photo file');
+      const limits = await artistLimits(env, artistId);
+      const uploaded = await readUploadedImage(file, limits.maxUploadMb);
+      if ('error' in uploaded) return fail(400, uploaded.error);
+      const photoKey = `artists/${artistId}/photo-${crypto.randomUUID()}.${IMAGE_TYPES[uploaded.contentType]}`;
+      await storeImage(env, photoKey, uploaded.bytes, uploaded.contentType);
+      await env.DB.prepare('UPDATE artists SET photo_key = ? WHERE id = ?').bind(photoKey, artistId).run();
+      // Replacing the photo removes the previous object from storage.
+      if (artist.photo_key && artist.photo_key !== photoKey) await deleteImage(env, artist.photo_key);
+      return json({ ok: true, photo: `/api/images/${photoKey}` });
+    }
+
     const artistMatch = path.match(/^\/api\/artists\/([^/]+)$/);
     if (artistMatch && method === 'PATCH') {
       const artistId = decodeURIComponent(artistMatch[1]);
@@ -871,6 +915,11 @@ export async function onRequest(context: Context): Promise<Response> {
         .bind(artistId)
         .all<{ image_key: string | null }>();
       for (const work of works.results) await deleteImage(env, work.image_key);
+      const room = await env.DB.prepare('SELECT photo_key FROM artists WHERE id = ?')
+        .bind(artistId)
+        .first<{ photo_key: string | null }>()
+        .catch(() => null);
+      await deleteImage(env, room?.photo_key ?? null);
       await env.DB.batch([
         env.DB.prepare('DELETE FROM artworks WHERE artist_id = ?').bind(artistId),
         env.DB.prepare('UPDATE users SET artist_id = NULL WHERE artist_id = ?').bind(artistId),

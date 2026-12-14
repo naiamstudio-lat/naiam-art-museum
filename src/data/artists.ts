@@ -18,6 +18,12 @@ export interface ArtistRoom {
   wall: string;
   /** Optional exhibition title shown on the room's central title panel. */
   exhibitionTitle?: string;
+  /**
+   * Optional artist profile photo URL, shown on the central sign to the
+   * right of the two-line artist name. Absent = nothing is shown in its
+   * place (no placeholder, no gap).
+   */
+  photo?: string;
 }
 
 const WALLS = { charcoal: '#26262f', deepTeal: '#1e2e2c', deepViolet: '#2b2138' } as const;

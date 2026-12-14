@@ -173,6 +173,13 @@ export interface Strings {
     newRoomHiddenNote: string;
     roomStatusSaved: (name: string, published: boolean) => string;
     previewRoom: string;
+    artistPhotoLabel: string;
+    artistPhotoHelp: string;
+    uploadArtistPhoto: string;
+    removeArtistPhoto: string;
+    artistPhotoSaved: string;
+    artistPhotoRemoved: string;
+    artistPhotoAlt: (name: string) => string;
   };
 }
 

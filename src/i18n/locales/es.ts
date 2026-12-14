@@ -188,5 +188,12 @@ export const es: Strings = {
     newRoomHiddenNote: 'Las salas nuevas nacen ocultas: los visitantes no verán esta sala hasta que la publiques con el botón Publicar sala.',
     roomStatusSaved: (name, published) => published ? `La sala de ${name} quedó publicada.` : `La sala de ${name} quedó oculta para los visitantes.`,
     previewRoom: 'Vista previa',
+    artistPhotoLabel: 'Foto del artista',
+    artistPhotoHelp: 'Se ve en el cartel central de la sala, a la derecha del nombre, y en el directorio de artistas. Mejor una foto cuadrada o de retrato.',
+    uploadArtistPhoto: 'Subir foto',
+    removeArtistPhoto: 'Quitar foto',
+    artistPhotoSaved: 'Foto del artista guardada — ya se ve en el cartel de la sala.',
+    artistPhotoRemoved: 'Foto del artista quitada.',
+    artistPhotoAlt: (name) => `Foto de ${name}`,
   },
 };

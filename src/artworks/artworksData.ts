@@ -121,6 +121,11 @@ function parseArtists(value: unknown): ArtistRoom[] {
       color: isText(fields.color) ? fields.color : '#2ee6c8',
       wall: isText(fields.wall) ? fields.wall : '#26262f',
       exhibitionTitle: isText(fields.exhibitionTitle) ? fields.exhibitionTitle : undefined,
+      photo: isText(fields.photo)
+        ? /^(https?:\/\/|\/)/.test(fields.photo)
+          ? fields.photo
+          : import.meta.env.BASE_URL + fields.photo
+        : undefined,
     });
   }
   return artists;
