@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import '@fontsource/cormorant-garamond/latin-600.css';
+import '@fontsource/dancing-script/latin-600.css';
 import '@fontsource/source-sans-3/latin-400.css';
 import '@fontsource/source-sans-3/latin-600.css';
 import './style.css';

@@ -8,9 +8,12 @@ import { WALL_AXES, type RoomBounds, type WallId } from '../scene/Room';
  * "El despertar Ikira" preview: a framed dark panel standing in the
  * middle of the room, facing the entrance, with the exhibition title
  * large and the artist name below (artist name alone when no
- * exhibition title is set). It is furniture, not an artwork: it does
- * not count toward artwork limits, has no price/buy link, is not
- * clickable and is not part of the guided tour.
+ * exhibition title is set). The artist/exhibition is the focus:
+ * branding lives only in a small footer signature at the bottom
+ * ("Vanguardiart" in script, then "by" + the Naiam Studio logo),
+ * like an artist signing the corner of a canvas. It is furniture,
+ * not an artwork: it does not count toward artwork limits, has no
+ * price/buy link, is not clickable and is not part of the guided tour.
  */
 
 export interface TitlePanel {
@@ -24,6 +27,8 @@ const PANEL_WIDTH = 2.6;
 const PANEL_HEIGHT = 1.65;
 const PANEL_CENTER_Y = 1.55;
 const FRAME_DEPTH = 0.09;
+/** Canvas-space height reserved for the footer signature row. */
+const FOOTER_HEIGHT = 170;
 
 export function createTitlePanel(
   artist: ArtistRoom,
@@ -71,11 +76,17 @@ export function createTitlePanel(
   back.rotation.y = Math.PI;
   group.add(front, back);
 
+  let disposed = false;
   const redraw = () => {
     drawPanel(ctx, artist, part);
     texture.needsUpdate = true;
   };
   redraw();
+  // Redraw once the signature font and the footer logo are ready, so
+  // the footer never sticks with a fallback font or a missing logo.
+  void footerAssetsReady().then(() => {
+    if (!disposed) redraw();
+  });
 
   // Soft spotlight from above so the panel sits in the room lighting.
   const spot = new THREE.SpotLight(0xfff2df, 14, 9, Math.PI / 5, 0.55, 1.6);
@@ -91,6 +102,7 @@ export function createTitlePanel(
     collider,
     redraw,
     dispose: () => {
+      disposed = true;
       texture.dispose();
       faceGeometry.dispose();
       faceMaterial.dispose();
@@ -116,9 +128,6 @@ function drawPanel(ctx: CanvasRenderingContext2D, artist: ArtistRoom, part: numb
   ctx.strokeRect(38, 38, width - 76, height - 76);
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#2ee6c8';
-  ctx.font = '600 40px "Source Sans 3", system-ui, sans-serif';
-  ctx.fillText('N A I A M   A R T   M U S E U M', width / 2, 150);
 
   const artistName = artistRoomName(artist) + (part === undefined ? '' : ` ${['I', 'II', 'III', 'IV', 'V'][part] ?? part + 1}`);
   const exhibition = artist.exhibitionTitle?.trim();
@@ -127,7 +136,8 @@ function drawPanel(ctx: CanvasRenderingContext2D, artist: ArtistRoom, part: numb
 
   ctx.fillStyle = '#f4f4f8';
   const titleLines = wrapText(ctx, title, width - 260, (size) => `italic 600 ${size}px "Cormorant Garamond", Georgia, serif`, 150, 64);
-  let y = height / 2 - ((titleLines.lines.length - 1) * titleLines.lineHeight) / 2 + titleLines.size * 0.35;
+  // Center the title in the area above the footer signature.
+  let y = (height - FOOTER_HEIGHT) / 2 - ((titleLines.lines.length - 1) * titleLines.lineHeight) / 2 + titleLines.size * 0.35;
   for (const line of titleLines.lines) {
     ctx.fillText(line, width / 2, y);
     y += titleLines.lineHeight;
@@ -155,6 +165,91 @@ function drawPanel(ctx: CanvasRenderingContext2D, artist: ArtistRoom, part: numb
       }
     }
   }
+
+  drawFooter(ctx);
+}
+
+/**
+ * Small footer signature: "Vanguardiart" in readable script, then
+ * "by" and the Naiam Studio logo. Deliberately modest so the
+ * artist/exhibition keeps the focus of the panel.
+ */
+function drawFooter(ctx: CanvasRenderingContext2D): void {
+  const { width, height } = ctx.canvas;
+  const footerTop = height - FOOTER_HEIGHT;
+
+  // Subtle divider above the footer.
+  const gradient = ctx.createLinearGradient(width * 0.32, 0, width * 0.68, 0);
+  gradient.addColorStop(0, 'rgba(46, 230, 200, 0)');
+  gradient.addColorStop(0.5, 'rgba(120, 200, 230, 0.45)');
+  gradient.addColorStop(1, 'rgba(167, 139, 250, 0)');
+  ctx.strokeStyle = gradient;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(width * 0.32, footerTop + 18);
+  ctx.lineTo(width * 0.68, footerTop + 18);
+  ctx.stroke();
+
+  const signature = 'Vanguardiart';
+  const signatureFont = '600 76px "Dancing Script", "Segoe Script", cursive';
+  const byFont = 'italic 400 36px "Cormorant Garamond", Georgia, serif';
+  const logoHeight = 56;
+  const gap = 26;
+
+  ctx.font = signatureFont;
+  const signatureWidth = ctx.measureText(signature).width;
+  ctx.font = byFont;
+  const byWidth = ctx.measureText('by').width;
+  const logo = footerLogo;
+  const logoWidth = logo ? (logo.naturalWidth / logo.naturalHeight) * logoHeight : 0;
+
+  const totalWidth = signatureWidth + gap + byWidth + (logo ? gap + logoWidth : 0);
+  let x = (width - totalWidth) / 2;
+  const baseline = footerTop + 100;
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(232, 232, 244, 0.92)';
+  ctx.font = signatureFont;
+  ctx.fillText(signature, x, baseline);
+  x += signatureWidth + gap;
+
+  ctx.fillStyle = 'rgba(167, 167, 189, 0.9)';
+  ctx.font = byFont;
+  ctx.fillText('by', x, baseline - 6);
+  x += byWidth + gap;
+
+  if (logo) {
+    ctx.globalAlpha = 0.95;
+    ctx.drawImage(logo, x, baseline - logoHeight + 10, logoWidth, logoHeight);
+    ctx.globalAlpha = 1;
+  }
+  ctx.textAlign = 'center';
+}
+
+/** Footer logo, loaded once and shared by every room panel. */
+let footerLogo: HTMLImageElement | null = null;
+let footerAssetsPromise: Promise<void> | null = null;
+
+function footerAssetsReady(): Promise<void> {
+  footerAssetsPromise ??= (async () => {
+    const logoReady = new Promise<void>((resolve) => {
+      const image = new Image();
+      image.onload = () => {
+        footerLogo = image;
+        resolve();
+      };
+      image.onerror = () => resolve();
+      image.src = `${import.meta.env.BASE_URL}naiam-logo-transparent.png`;
+    });
+    const fontReady = document.fonts
+      ? document.fonts.load('600 76px "Dancing Script"', 'Vanguardiart').then(
+          () => undefined,
+          () => undefined,
+        )
+      : Promise.resolve();
+    await Promise.all([logoReady, fontReady]);
+  })();
+  return footerAssetsPromise;
 }
 
 /** Wrap text to a max width, shrinking the font until it fits (accents/ñ safe). */
