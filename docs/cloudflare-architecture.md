@@ -23,11 +23,22 @@ abarthmad-client.naiamstudio.com:
   with route `vanguardiart.naiamstudio.com/*` proxies path/query/method/
   headers/cookies to the Pages origin and rewrites `Location` headers
   from pages.dev back to the subdomain.
-- The proxy strips any client-sent `x-vanguardiart-country` header and
-  sets it from `request.cf.country`; `/api/locale` prefers that header so
-  Spanish/English auto-detection keeps working through the proxy. Direct
-  pages.dev visitors could spoof the header, but that only changes their
-  own suggested language.
+- The proxy strips any client-sent `x-vanguardiart-country` /
+  `x-forwarded-host` / `x-forwarded-proto` headers and sets its own
+  (country from `request.cf.country`, forwarded host = the subdomain);
+  `/api/locale` prefers the country header so Spanish/English
+  auto-detection keeps working through the proxy, and invite links are
+  generated on the public subdomain. Direct pages.dev visitors could
+  spoof the country header, but that only changes their own suggested
+  language.
+- CSRF note (fixed 2026-12-14): inside Pages the request URL host is
+  `naiam-art-museum.pages.dev` while the browser `Origin` on the
+  subdomain is `vanguardiart.naiamstudio.com`, so an Origin-vs-URL-host
+  comparison rejected every mutation incl. login ("csrf check failed").
+  The API now accepts an `Origin` on any of our own hosts
+  (`vanguardiart.naiamstudio.com`, `naiam-art-museum.pages.dev`,
+  localhost) plus the custom-header requirement; foreign origins are
+  still rejected.
 - If the banned-domain appeal succeeds, the hostname can attach directly
   to Pages and this Worker/DNS workaround can be retired.
 
