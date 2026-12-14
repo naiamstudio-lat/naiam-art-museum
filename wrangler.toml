@@ -1,0 +1,24 @@
+# Naiam Art Museum — Cloudflare Pages configuration.
+# Front-end (museum + /admin) and the API (functions/api) deploy together
+# to the naiam-art-museum Pages project on every push to main.
+# No secrets in this file: sessions/invites are hashed in D1.
+name = "naiam-art-museum"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-14"
+
+# Metadata: users, artists/rooms, artworks, sessions, invites.
+[[d1_databases]]
+binding = "DB"
+database_name = "naiam-art-museum"
+database_id = "5a668e7f-7d6e-4689-b5ec-61f9dfc70b5e"
+
+# Painting uploads. R2 was not yet enabled on the account when this
+# shipped (API error 10042), so uploads live in Workers KV for now.
+# The API prefers R2 automatically once this binding is added after
+# enabling R2 in the dashboard and creating the bucket:
+#   [[r2_buckets]]
+#   binding = "IMAGES"
+#   bucket_name = "naiam-art-museum-artworks"
+[[kv_namespaces]]
+binding = "IMAGES_KV"
+id = "70704270587347a9bee9838097f5ff3d"

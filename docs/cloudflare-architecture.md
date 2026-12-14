@@ -1,81 +1,100 @@
-# Cloudflare architecture — Naiam Art Museum (production plan)
+# Cloudflare architecture — Naiam Art Museum (live backend)
 
 Goal: real multi-user museum where an **admin assigns one room per artist**,
 each **artist manages only their own paintings**, and **visitors enter
 directly, read-only**. Everything on Cloudflare, as requested.
 
-## Pieces
+Status: **live** on the preview at https://naiam-art-museum.pages.dev/
+(admin at `/admin`, API under `/api/*`). No `naiamstudio.com` subdomain or
+DNS has been touched; attaching a production hostname needs Ethan's
+explicit approval.
 
-| Piece | Role |
-|---|---|
-| **Cloudflare Pages** | Hosts this front-end (museum + `admin.html`). Preview deploys on `*.pages.dev`; production domain attached only with Ethan's approval. |
-| **Workers** (`worker/src/index.ts`) | JSON API: catalog for visitors, CRUD for admin/artists, presigned/direct upload handling. |
-| **D1** (SQLite) | `users`, `artists`, `rooms`, `artworks` metadata (title, year, size in meters, tour stops, image key). |
-| **R2** | Painting image files. Public read via a custom domain or `r2.dev` for the preview; uploads only through the Worker. |
-| **Cloudflare Access** | Login for `/admin.html` and the write API (email one-time PIN or Google). The Worker reads the Access JWT (`Cf-Access-Jwt-Assertion`) and maps the email to a role in D1. No passwords stored by us. |
+## Pieces (provisioned 2026-12-14)
 
-## Roles & rules (enforced in the Worker, not just the UI)
+| Piece | Resource | Role |
+|---|---|---|
+| **Cloudflare Pages** | project `naiam-art-museum` (GitHub-connected, auto-deploy on push to `main`) | Hosts the museum + `/admin` front-end. |
+| **Pages Functions** | `functions/api/[[path]].ts` | Same-origin JSON API: public catalog, auth, admin/artist CRUD, image upload/serve. Same origin keeps session cookies and CSRF checks clean (no cross-site Worker). |
+| **D1** | database `naiam-art-museum` (`5a668e7f-7d6e-4689-b5ec-61f9dfc70b5e`) | `users`, `artists` (rooms), `artworks`, `sessions`, `invites`, `login_attempts`. Schema in `db/schema.sql`, demo seed in `db/seed.sql` (8 artist rooms, 35 public-domain works). |
+| **Workers KV** | namespace `naiam-art-museum-images` (`70704270587347a9bee9838097f5ff3d`), binding `IMAGES_KV` | Painting uploads **for now** (see R2 note below). |
+| **R2** | bucket `naiam-art-museum-artworks` — **not created yet** | Intended home for painting uploads. Creation failed with API error `10042: Please enable R2 through the Cloudflare Dashboard.` Ethan must enable R2 once in the dashboard (may ask for a payment method; free tier covers this scale). Then create the bucket and add the `IMAGES` r2 binding (commented in `wrangler.toml`); the API prefers R2 automatically and still reads older KV objects, so no migration is needed. |
+| **Auth** | email + password in the API (see below) | **Cloudflare Access is not enabled** on the account (`access.api.error.not_enabled`), so it was not faked. Access can later be layered in front of `/admin` as an extra gate once Ethan enables Zero Trust and picks a team domain/plan. |
 
-- `admin`: create artists, assign/reassign rooms, edit any artwork.
-- `artist`: read/write only artworks where `artworks.artist_id = users.artist_id`.
-- `visitor`: no login; `GET /api/catalog` only.
+Bindings are declared in `wrangler.toml` (no secrets in the repo) and set
+on the Pages project for both production and preview environments.
 
-## Data model (D1)
+## Auth & roles (enforced server-side in the API)
 
-```sql
-CREATE TABLE users (
-  id TEXT PRIMARY KEY,
-  email TEXT UNIQUE NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','artist')),
-  artist_id TEXT REFERENCES artists(id)
-);
-CREATE TABLE artists (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  bio TEXT NOT NULL DEFAULT '',
-  wall_color TEXT NOT NULL DEFAULT '#26262f',
-  sort_order INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE artworks (
-  id TEXT PRIMARY KEY,
-  artist_id TEXT NOT NULL REFERENCES artists(id),
-  title TEXT NOT NULL,
-  year TEXT,
-  width REAL NOT NULL,
-  height REAL NOT NULL,
-  image_key TEXT NOT NULL,        -- R2 object key
-  source_url TEXT,
-  tour_json TEXT,                 -- guided-tour stops, optional
-  sort_order INTEGER NOT NULL DEFAULT 0
-);
-```
+- Passwords: PBKDF2-HMAC-SHA256 (150k iterations, per-user salt) via
+  WebCrypto. Sessions: opaque random tokens, only their SHA-256 hash is
+  stored in D1; cookie is `HttpOnly; Secure; SameSite=Lax`, 30 days.
+- Every mutation requires the `x-naiam-admin: 1` header and a same-origin
+  `Origin` (CSRF guard). Login is rate-limited (10 failures / 15 min per
+  email or IP).
+- `admin`: create/delete artist rooms, invite users, assign rooms,
+  edit any artwork, delete/disable users.
+- `artist`: read/write only artworks where `artworks.artist_id` equals
+  their assigned room; can edit their own room name/bio.
+- `visitor`: no login; `GET /api/catalog` and `GET /api/images/*` only.
+  Unauthenticated writes get `401`, wrong-room writes get `403`.
 
-One room per artist is structural: a room *is* an artist row; artworks hang
-in the room of their `artist_id`. The museum front-end already plans rooms
-exactly this way (`src/rooms/plan.ts`).
+## First admin & inviting artists
 
-## API sketch
+There is no default password. The first admin account is created from a
+one-time setup invite (role `admin`, 14-day expiry, single use) inserted
+into D1 at provisioning time; Ethan opens the setup link, chooses email +
+password, and is signed in as admin. After that, in `/admin` →
+**Users & invites**, the admin creates invite links for artists (assigned
+to a room, optionally locked to an email). The link is shown once; the
+admin copies and sends it manually — **email delivery is not wired yet**.
+Artists accept the link, set a password, and manage only their room.
+
+## API
 
 ```
-GET    /api/catalog                 public: artists + artworks (visitor)
-GET    /api/me                      Access identity -> role + artist
-POST   /api/artists                 admin
-PATCH  /api/artists/:id             admin (bio, wall color, order)
-POST   /api/artworks                admin, or artist for own room
-PATCH  /api/artworks/:id            admin, or owning artist
-DELETE /api/artworks/:id            admin, or owning artist
-POST   /api/uploads                 returns R2 upload target (admin/artist)
+GET    /api/catalog              public: artists + artworks (visitor)
+GET    /api/images/<key>         public: uploaded painting image
+GET    /api/health               public: liveness + storage backend
+POST   /api/auth/login           email + password -> session cookie
+POST   /api/auth/accept-invite   one-time invite token -> account + session
+POST   /api/auth/logout
+GET    /api/me                   current user + role + assigned room
+POST   /api/artists              admin: create artist room
+PATCH  /api/artists/:id          admin, or the artist for their own room
+DELETE /api/artists/:id          admin: room + its paintings + images
+POST   /api/artworks             multipart: fields + image file or https URL
+PATCH  /api/artworks/:id         admin, or owning artist (image replace cleans up)
+DELETE /api/artworks/:id         admin, or owning artist (image deleted too)
+GET    /api/admin/users          admin: users + pending invites
+POST   /api/admin/invites        admin: create one-time invite link
+PATCH  /api/admin/users/:id      admin: assign room / disable / enable
+DELETE /api/admin/users/:id      admin: delete account (room stays)
 ```
 
-## What the preview already does vs. what remains
+Uploads are validated server-side: JPEG/PNG/WebP/AVIF/GIF by magic bytes
+(not the client-declared type), max 8 MB, stored under
+`artworks/<artistId>/<uuid>.<ext>` and served with immutable caching.
 
-Done in this repo: direct-entry museum, one room per artist, artist
-directory, admin/artist UI prototype (localStorage), catalog export in the
-API's shape, Worker skeleton with role checks.
+## Front-end wiring
 
-Remaining to go live (needs Ethan's go-ahead; creates real Cloudflare
-resources): create D1 database + R2 bucket, deploy the Worker, put
-Access in front of `/admin.html` + write API, seed D1/R2 from the demo
-catalog, switch `loadArtworks()` to `GET /api/catalog`, decide the
-production hostname. No `naiamstudio.com` subdomain or DNS change is made
-without explicit approval.
+- Museum: `loadCatalog()` fetches `/api/catalog` first (so paintings hung
+  by artists appear live) and falls back to the bundled seed catalog if
+  the API is unreachable — visitors always enter a working museum,
+  direct entry, no start gate, mobile joystick intact.
+- Admin: real sign-in / invite acceptance; all data via the API. The old
+  localStorage demo is gone.
+- A newly assigned artist room appears in the museum once it has at
+  least one painting (empty rooms are not built).
+
+## Operating notes
+
+- Deploy: push to `main` → Pages builds (`npm run build`, `dist/`) and
+  deploys front-end + Functions together.
+- D1 changes: edit `db/schema.sql` / `db/seed.sql` (seed is idempotent,
+  `INSERT OR IGNORE`) and apply with the D1 query API or
+  `wrangler d1 execute naiam-art-museum --remote --file=db/schema.sql`.
+- Costs at this scale: Pages/D1/KV free tiers; R2 free tier once enabled.
+- Before commercial/client use, re-verify image rights for later demo
+  works (e.g. Klimt) — reproductions are public domain per upstream with
+  sources linked on each card, but they are not covered by the MIT code
+  license.

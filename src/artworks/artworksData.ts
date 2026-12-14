@@ -1,4 +1,5 @@
 import { language, type Language } from '../i18n/language';
+import { ARTIST_ROOMS, type ArtistRoom } from '../data/artists';
 import catalogJson from '../data/artworks.json';
 
 /** Una tappa della visita guidata: un dettaglio del quadro su cui la camera si avvicina. */
@@ -53,18 +54,68 @@ export function textsOf(artwork: Artwork): ArtworkTexts {
   return artwork.texts[language()];
 }
 
+export interface MuseumCatalog {
+  artists: ArtistRoom[];
+  artworks: Artwork[];
+  /** Where the catalog came from: live Cloudflare API or bundled seed fallback. */
+  source: 'api' | 'seed';
+}
+
 /**
- * Load the artwork catalog.
+ * Load the museum catalog (artists/rooms + artworks).
  *
- * Preview build: the catalog is a local seed (src/data/artworks.json) with
- * images served from this site, so the museum is fully self-contained and
- * does not depend on the upstream Sanity CMS (whose image CDN rejects
- * foreign origins). In production this becomes a fetch to the Cloudflare
- * Worker API backed by D1 (metadata) and R2 (images) — see
- * docs/cloudflare-architecture.md. The validation below is shared by both.
+ * Primary source is the real Cloudflare backend: GET /api/catalog served by
+ * Pages Functions from D1 (metadata) + R2/KV (uploaded images), so paintings
+ * hung by artists in the admin module appear in the museum. If the API is
+ * unreachable or returns nothing usable, fall back to the bundled seed
+ * catalog (src/data/artworks.json + ARTIST_ROOMS) so visitors always enter
+ * a working museum. The validation below is shared by both sources.
  */
-export async function loadArtworks(artistIds: readonly string[]): Promise<Artwork[]> {
-  const data = withoutNulls(catalogJson);
+export async function loadCatalog(): Promise<MuseumCatalog> {
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}api/catalog`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!response.ok) throw new Error(`catalog API ${response.status}`);
+    const data = (await response.json()) as { artists?: unknown; artworks?: unknown };
+    const artists = parseArtists(data.artists);
+    if (artists.length === 0 || !Array.isArray(data.artworks)) throw new Error('catalog API: empty catalog');
+    const artworks = parseArtworks(data.artworks, artists.map((artist) => artist.id));
+    if (artworks.length === 0) throw new Error('catalog API: no valid artworks');
+    return { artists, artworks, source: 'api' };
+  } catch (error) {
+    console.warn('Catalog API unavailable, using bundled seed catalog:', error);
+    return {
+      artists: [...ARTIST_ROOMS],
+      artworks: parseArtworks(catalogJson, ARTIST_ROOMS.map((artist) => artist.id)),
+      source: 'seed',
+    };
+  }
+}
+
+/** Artists from the API: one room per artist, same shape as the seed rooms. */
+function parseArtists(value: unknown): ArtistRoom[] {
+  if (!Array.isArray(value)) return [];
+  const artists: ArtistRoom[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const fields = entry as Record<string, unknown>;
+    if (!isText(fields.id) || !isText(fields.name)) continue;
+    const bio = isText(fields.bio) ? fields.bio : '';
+    artists.push({
+      id: fields.id,
+      name: { en: fields.name, it: fields.name },
+      bio: { en: bio, it: bio },
+      color: isText(fields.color) ? fields.color : '#2ee6c8',
+      wall: isText(fields.wall) ? fields.wall : '#26262f',
+    });
+  }
+  return artists;
+}
+
+function parseArtworks(raw: unknown, artistIds: readonly string[]): Artwork[] {
+  const data = withoutNulls(raw);
   if (!Array.isArray(data)) throw new Error('Catalog: expected a list of artworks');
 
   const artworks: Artwork[] = [];
@@ -77,9 +128,10 @@ export async function loadArtworks(artistIds: readonly string[]): Promise<Artwor
       return;
     }
     const artwork = withTexts(entry as CatalogArtwork);
-    // Local image paths are relative to the site base (preview subpath or root).
-    if (artwork.image && !/^https?:\/\//.test(artwork.image)) artwork.image = import.meta.env.BASE_URL + artwork.image;
-    if (artwork.thumb && !/^https?:\/\//.test(artwork.thumb)) artwork.thumb = import.meta.env.BASE_URL + artwork.thumb;
+    // Seed image paths are relative to the site base; API paths (/api/images/…)
+    // and absolute URLs are used as-is.
+    if (artwork.image && !/^(https?:\/\/|\/)/.test(artwork.image)) artwork.image = import.meta.env.BASE_URL + artwork.image;
+    if (artwork.thumb && !/^(https?:\/\/|\/)/.test(artwork.thumb)) artwork.thumb = import.meta.env.BASE_URL + artwork.thumb;
     ids.add(artwork.id);
     artworks.push(artwork);
   });

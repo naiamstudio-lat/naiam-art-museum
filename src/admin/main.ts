@@ -1,81 +1,77 @@
 /**
- * Naiam Art Museum — admin / artist module (preview prototype).
+ * Naiam Art Museum — admin / artist module (real Cloudflare backend).
  *
- * What this is: a front-end prototype of the user module Ethan asked for.
- * An admin assigns one room per artist; each artist manages only the
- * paintings in their own room; visitors are read-only in the museum.
- *
- * What this is NOT: real authentication or multi-user storage. Demo data
- * lives in this browser's localStorage only. Production is designed
- * Cloudflare-native — Pages + Workers API + D1 + R2 + Cloudflare Access —
- * see docs/cloudflare-architecture.md and worker/src/index.ts.
+ * Accounts are real: email + password sign-in against the Pages Functions
+ * API (D1 users/sessions), invite links created by an admin, one room per
+ * artist assigned by the admin, and each artist manages only the paintings
+ * in their own room. Role rules are enforced server-side in
+ * functions/api/[[path]].ts — this UI only reflects them.
+ * Visitors never sign in: they enter the museum directly, read-only.
  */
-import { ARTIST_ROOMS } from '../data/artists';
-import seedCatalog from '../data/artworks.json';
 
 interface Artist {
   id: string;
   name: string;
   bio: string;
+  color?: string;
+  wall?: string;
 }
 
 interface ArtworkRecord {
   id: string;
   artistId: string;
   title: string;
-  year: string;
-  image: string;
+  titleEn?: string;
+  year?: string;
+  image?: string;
   width: number;
   height: number;
+  author?: string;
+  location?: string;
+  description?: string;
+  descriptionEn?: string;
+  source?: string;
 }
 
-interface MuseumData {
-  artists: Artist[];
-  artworks: ArtworkRecord[];
+interface UserInfo {
+  id: string;
+  email: string;
+  name: string;
+  role: 'admin' | 'artist';
+  artistId: string | null;
 }
 
-type Session = { role: 'admin' } | { role: 'artist'; artistId: string };
+interface AdminUser extends UserInfo {
+  disabled_at: string | null;
+  created_at: string;
+}
 
-const STORAGE_KEY = 'naiam-art-museum-admin-v1';
 const base = import.meta.env.BASE_URL;
+const api = (path: string) => `${base}api/${path}`;
 
-function seedData(): MuseumData {
-  return {
-    artists: ARTIST_ROOMS.map((artist) => ({ id: artist.id, name: artist.name.en, bio: artist.bio.en })),
-    artworks: (seedCatalog as Array<Record<string, unknown>>).map((work) => ({
-      id: String(work.id),
-      artistId: String(work.artistId),
-      title: String(work.titleEn ?? work.title),
-      year: String(work.year ?? ''),
-      image: base + String(work.image),
-      width: Number(work.width),
-      height: Number(work.height),
-    })),
-  };
-}
-
-function loadData(): MuseumData {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as MuseumData;
-  } catch {
-    // Corrupt or unavailable storage: fall back to the seed.
-  }
-  return seedData();
-}
-
-let data = loadData();
-let session: Session | null = null;
+let me: UserInfo | null = null;
+let artists: Artist[] = [];
+let artworks: ArtworkRecord[] = [];
+let adminUsers: AdminUser[] = [];
 let editingId: string | null = null;
+let statusMessage = '';
+let inviteLink = '';
 
 const root = document.querySelector<HTMLElement>('#admin-app')!;
 
-function save(): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  } catch {
-    alert('Could not save locally (storage full?). Large uploaded images are the usual cause in this demo.');
-  }
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(api(path), {
+    credentials: 'same-origin',
+    ...init,
+    headers: { 'x-naiam-admin': '1', ...(init.headers ?? {}) },
+  });
+}
+
+async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await apiFetch(path, init);
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status})`);
+  return data;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
@@ -86,13 +82,33 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, classN
 }
 
 function artistName(id: string): string {
-  return data.artists.find((artist) => artist.id === id)?.name ?? id;
+  return artists.find((artist) => artist.id === id)?.name ?? id;
 }
 
 function visibleArtworks(): ArtworkRecord[] {
-  const current = session;
-  if (!current) return [];
-  return current.role === 'admin' ? data.artworks : data.artworks.filter((work) => work.artistId === current.artistId);
+  if (!me) return [];
+  return me.role === 'admin' ? artworks : artworks.filter((work) => work.artistId === me!.artistId);
+}
+
+async function refresh(): Promise<void> {
+  const catalog = await apiJson<{ artists: Artist[]; artworks: ArtworkRecord[] }>('catalog');
+  artists = catalog.artists;
+  artworks = catalog.artworks;
+  if (me?.role === 'admin') {
+    const data = await apiJson<{ users: AdminUser[] }>('admin/users');
+    adminUsers = data.users;
+  }
+}
+
+async function boot(): Promise<void> {
+  try {
+    const data = await apiJson<{ user: UserInfo }>('me');
+    me = data.user;
+    await refresh();
+  } catch {
+    me = null;
+  }
+  render();
 }
 
 function render(): void {
@@ -106,12 +122,12 @@ function render(): void {
   const museumLink = el('a', 'Open the museum', 'button');
   museumLink.href = base;
   nav.append(museumLink);
-  if (session) {
-    const who = session.role === 'admin' ? 'Admin (demo)' : `${artistName(session.artistId)} (demo artist)`;
-    nav.append(el('span', who, 'muted'));
+  if (me) {
+    nav.append(el('span', `${me.name} · ${me.role === 'admin' ? 'Admin' : `Artist — ${artistName(me.artistId ?? '')}`}`, 'muted'));
     const logout = el('button', 'Log out');
-    logout.addEventListener('click', () => {
-      session = null;
+    logout.addEventListener('click', async () => {
+      await apiFetch('auth/logout', { method: 'POST' }).catch(() => undefined);
+      me = null;
       editingId = null;
       render();
     });
@@ -120,190 +136,378 @@ function render(): void {
   header.append(nav);
 
   const main = el('main');
-  const banner = el('section', undefined, 'card banner');
-  banner.append(
-    el('strong', 'Demo prototype — not real accounts yet. '),
-    el(
-      'span',
-      'Changes are saved only in this browser. Production runs on Cloudflare: Pages + Workers API + D1 (artists, rooms, artworks) + R2 (painting uploads) + Cloudflare Access login, where an admin assigns each artist a room and artists edit only their own room.',
-    ),
-  );
-  main.append(banner);
+  if (statusMessage) {
+    const banner = el('section', undefined, 'card banner');
+    banner.append(el('strong', statusMessage));
+    main.append(banner);
+  }
 
-  if (!session) main.append(loginCard());
+  const inviteToken = new URLSearchParams(location.search).get('invite');
+  if (!me && inviteToken) main.append(acceptInviteCard(inviteToken));
+  else if (!me) main.append(loginCard());
   else {
-    if (session.role === 'admin') main.append(artistsCard());
-    main.append(artworkFormCard(), artworksCard(), dataCard());
+    if (me.role === 'admin') main.append(artistsCard(), usersCard());
+    else main.append(myRoomCard());
+    main.append(artworkFormCard(), artworksCard());
   }
 
   const footer = el('p', undefined, 'muted small');
   footer.innerHTML =
-    'Preview by <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com · Built on <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum by zDarius21</a> (MIT).';
+    'By <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com · Built on <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum by zDarius21</a> (MIT). Backend: Cloudflare Pages Functions + D1 + image storage.';
   main.append(footer);
-
   root.append(header, main);
+}
+
+function field(labelText: string, input: HTMLElement): HTMLLabelElement {
+  const label = el('label', labelText);
+  label.append(input);
+  return label;
+}
+function textInput(value = '', placeholder = ''): HTMLInputElement {
+  const input = el('input');
+  input.value = value;
+  input.placeholder = placeholder;
+  return input;
 }
 
 function loginCard(): HTMLElement {
   const card = el('section', undefined, 'card');
-  card.append(el('h2', 'Sign in (demo)'));
-  card.append(el('p', 'Pick a role to try the module. In production this is Cloudflare Access (email / Google login) mapped to a role in D1.', 'muted'));
-
+  card.append(el('h2', 'Sign in'));
+  card.append(
+    el('p', 'Admins and artists sign in here. Visitors do not need an account — they enter the museum directly. New artists join with an invite link from the admin.', 'muted'),
+  );
+  const form = el('form');
   const grid = el('div', undefined, 'grid');
-  const roleLabel = el('label', 'Role');
-  const role = el('select');
-  role.append(new Option('Admin — assigns rooms, manages everything', 'admin'), new Option('Artist — manages only my room', 'artist'));
-  roleLabel.append(role);
-
-  const artistLabel = el('label', 'Artist');
-  const artist = el('select');
-  for (const entry of data.artists) artist.append(new Option(entry.name, entry.id));
-  artistLabel.append(artist);
-  artistLabel.hidden = true;
-  role.addEventListener('change', () => {
-    artistLabel.hidden = role.value !== 'artist';
-  });
-  grid.append(roleLabel, artistLabel);
-
-  const enter = el('button', 'Enter demo', 'primary');
-  enter.addEventListener('click', () => {
-    session = role.value === 'admin' ? { role: 'admin' } : { role: 'artist', artistId: artist.value };
-    render();
-  });
+  const email = textInput('', 'you@example.com');
+  email.type = 'email';
+  email.required = true;
+  email.autocomplete = 'username';
+  const password = textInput();
+  password.type = 'password';
+  password.required = true;
+  password.autocomplete = 'current-password';
+  grid.append(field('Email', email), field('Password', password));
+  const submit = el('button', 'Sign in', 'primary');
+  submit.type = 'submit';
   const row = el('div', undefined, 'row');
-  row.append(enter);
-  card.append(grid, row);
+  row.append(submit);
+  form.append(grid, row);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const data = await apiJson<{ user: UserInfo }>('auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: email.value.trim(), password: password.value }),
+      });
+      me = data.user;
+      statusMessage = `Welcome back, ${me.name}.`;
+      await refresh();
+      render();
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Sign in failed.';
+      render();
+    }
+  });
+  card.append(form);
   return card;
 }
 
-function artistsCard(): HTMLElement {
+function acceptInviteCard(token: string): HTMLElement {
   const card = el('section', undefined, 'card');
-  card.append(el('h2', 'Artists & rooms'));
-  card.append(el('p', 'One room per artist. Adding an artist here creates their room in the museum.', 'muted'));
-  const list = el('div', undefined, 'grid');
-  for (const artist of data.artists) {
-    const count = data.artworks.filter((work) => work.artistId === artist.id).length;
-    const box = el('div', undefined, 'card');
-    box.append(el('strong', artist.name), el('p', artist.bio, 'muted small'), el('p', `${count} painting${count === 1 ? '' : 's'} in this room`, 'small'));
-    list.append(box);
-  }
-  card.append(list);
-
+  card.append(el('h2', 'Accept your invite'));
+  card.append(el('p', 'Create your account to manage your room in the Naiam Art Museum. The invite link works once.', 'muted'));
   const form = el('form');
   const grid = el('div', undefined, 'grid');
-  const nameLabel = el('label', 'New artist name');
-  const name = el('input');
+  const name = textInput('', 'Your name');
   name.required = true;
-  name.placeholder = 'e.g. Sofia Rivera';
-  nameLabel.append(name);
-  const bioLabel = el('label', 'Bio');
-  const bio = el('input');
-  bio.placeholder = 'Short bio shown in the room';
-  bioLabel.append(bio);
-  grid.append(nameLabel, bioLabel);
-  const add = el('button', 'Add artist + room', 'primary');
-  add.type = 'submit';
+  name.autocomplete = 'name';
+  const email = textInput('', 'you@example.com');
+  email.type = 'email';
+  email.autocomplete = 'username';
+  const password = textInput();
+  password.type = 'password';
+  password.required = true;
+  password.minLength = 10;
+  password.autocomplete = 'new-password';
+  grid.append(field('Name', name), field('Email (if your invite was not addressed)', email), field('Password (10+ characters)', password));
+  const submit = el('button', 'Create account and enter', 'primary');
+  submit.type = 'submit';
   const row = el('div', undefined, 'row');
-  row.append(add);
+  row.append(submit);
   form.append(grid, row);
-  form.addEventListener('submit', (event) => {
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const id = name.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `artist-${Date.now()}`;
-    if (data.artists.some((artist) => artist.id === id)) {
-      alert('An artist with that name already has a room.');
-      return;
+    submit.disabled = true;
+    try {
+      const data = await apiJson<{ user: UserInfo }>('auth/accept-invite', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token, name: name.value.trim(), email: email.value.trim(), password: password.value }),
+      });
+      me = data.user;
+      history.replaceState(null, '', location.pathname);
+      statusMessage = `Account created. Welcome, ${me.name}.`;
+      await refresh();
+      render();
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Could not accept the invite.';
+      render();
     }
-    data.artists.push({ id, name: name.value.trim(), bio: bio.value.trim() });
-    save();
+  });
+  card.append(form);
+  return card;
+}
+
+function myRoomCard(): HTMLElement {
+  const card = el('section', undefined, 'card');
+  const mine = artists.find((artist) => artist.id === me?.artistId);
+  card.append(el('h2', mine ? `My room — ${mine.name}` : 'My room'));
+  if (!mine) {
+    card.append(el('p', 'No room is assigned to your account yet. Ask the admin to assign you a room.', 'muted'));
+    return card;
+  }
+  const form = el('form');
+  const grid = el('div', undefined, 'grid');
+  const name = textInput(mine.name);
+  const bio = textInput(mine.bio, 'Short bio shown in your room');
+  grid.append(field('Artist name shown in the room', name), field('Bio', bio));
+  const submit = el('button', 'Save room profile', 'primary');
+  submit.type = 'submit';
+  const row = el('div', undefined, 'row');
+  row.append(submit);
+  form.append(grid, row);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      await apiJson(`artists/${encodeURIComponent(mine.id)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: name.value.trim(), bio: bio.value.trim() }),
+      });
+      statusMessage = 'Room profile saved.';
+      await refresh();
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Save failed.';
+    }
     render();
   });
   card.append(form);
   return card;
 }
 
-function artworkFormCard(): HTMLElement {
-  const editing = editingId ? data.artworks.find((work) => work.id === editingId) : undefined;
+function artistsCard(): HTMLElement {
   const card = el('section', undefined, 'card');
-  card.append(el('h2', editing ? `Edit painting — ${editing.title}` : 'Add a painting to the room'));
+  card.append(el('h2', 'Artists & rooms'));
+  card.append(el('p', 'One room per artist. Adding an artist creates their room; then invite them from Users & invites below and assign that room.', 'muted'));
+  const list = el('div', undefined, 'grid');
+  for (const artist of artists) {
+    const count = artworks.filter((work) => work.artistId === artist.id).length;
+    const box = el('div', undefined, 'card');
+    box.append(
+      el('strong', artist.name),
+      el('p', artist.bio, 'muted small'),
+      el('p', `${count} painting${count === 1 ? '' : 's'} · room id: ${artist.id}`, 'small'),
+    );
+    const remove = el('button', 'Delete room', 'danger');
+    remove.addEventListener('click', async () => {
+      if (!confirm(`Delete the room of ${artist.name} and all its paintings? This cannot be undone.`)) return;
+      try {
+        await apiJson(`artists/${encodeURIComponent(artist.id)}`, { method: 'DELETE' });
+        statusMessage = `Room of ${artist.name} deleted.`;
+        await refresh();
+      } catch (error) {
+        statusMessage = error instanceof Error ? error.message : 'Delete failed.';
+      }
+      render();
+    });
+    box.append(remove);
+    list.append(box);
+  }
+  card.append(list);
 
   const form = el('form');
   const grid = el('div', undefined, 'grid');
+  const name = textInput('', 'e.g. Sofia Rivera');
+  name.required = true;
+  const bio = textInput('', 'Short bio shown in the room');
+  grid.append(field('New artist name', name), field('Bio', bio));
+  const add = el('button', 'Add artist + room', 'primary');
+  add.type = 'submit';
+  const row = el('div', undefined, 'row');
+  row.append(add);
+  form.append(grid, row);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      await apiJson('artists', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: name.value.trim(), bio: bio.value.trim() }),
+      });
+      statusMessage = `Room created for ${name.value.trim()}. Now invite them below.`;
+      await refresh();
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Could not add artist.';
+    }
+    render();
+  });
+  card.append(form);
+  return card;
+}
 
-  const titleLabel = el('label', 'Title');
-  const title = el('input');
-  title.required = true;
-  title.value = editing?.title ?? '';
-  titleLabel.append(title);
+function usersCard(): HTMLElement {
+  const card = el('section', undefined, 'card');
+  card.append(el('h2', 'Users & invites'));
+  card.append(el('p', 'Invite an artist to their assigned room. The invite link is shown once — copy it and send it to them yourself (email delivery is not wired yet). Links expire in 14 days and work once.', 'muted'));
 
-  const yearLabel = el('label', 'Year');
-  const year = el('input');
-  year.value = editing?.year ?? '';
-  year.placeholder = 'e.g. 2026';
-  yearLabel.append(year);
+  const list = el('div', undefined, 'grid');
+  for (const user of adminUsers) {
+    const box = el('div', undefined, 'card');
+    box.append(
+      el('strong', `${user.name} (${user.role})`),
+      el('p', user.email, 'muted small'),
+      el('p', user.role === 'admin' ? 'Manages everything' : `Room: ${user.artistId ? artistName(user.artistId) : 'none assigned'}`, 'small'),
+    );
+    if (user.disabled_at) box.append(el('p', 'Disabled', 'small'));
+    if (user.role === 'artist') {
+      const select = el('select');
+      select.append(new Option('— no room —', ''));
+      for (const artist of artists) select.append(new Option(artist.name, artist.id));
+      select.value = user.artistId ?? '';
+      select.addEventListener('change', async () => {
+        try {
+          await apiJson(`admin/users/${encodeURIComponent(user.id)}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ artistId: select.value || null }),
+          });
+          statusMessage = `Room assignment updated for ${user.name}.`;
+          await refresh();
+        } catch (error) {
+          statusMessage = error instanceof Error ? error.message : 'Assignment failed.';
+        }
+        render();
+      });
+      box.append(field('Assigned room', select));
+    }
+    if (user.id !== me?.id) {
+      const remove = el('button', 'Delete user', 'danger');
+      remove.addEventListener('click', async () => {
+        if (!confirm(`Delete the account of ${user.name}? Their room and paintings stay.`)) return;
+        try {
+          await apiJson(`admin/users/${encodeURIComponent(user.id)}`, { method: 'DELETE' });
+          statusMessage = `User ${user.name} deleted.`;
+          await refresh();
+        } catch (error) {
+          statusMessage = error instanceof Error ? error.message : 'Delete failed.';
+        }
+        render();
+      });
+      box.append(remove);
+    }
+    list.append(box);
+  }
+  card.append(list);
 
-  const roomLabel = el('label', 'Room (artist)');
+  const form = el('form');
+  const grid = el('div', undefined, 'grid');
+  const email = textInput('', 'artist@example.com');
+  email.type = 'email';
   const room = el('select');
-  const roomOptions = session?.role === 'admin' ? data.artists : data.artists.filter((artist) => artist.id === (session as { artistId: string }).artistId);
+  for (const artist of artists) room.append(new Option(artist.name, artist.id));
+  const role = el('select');
+  role.append(new Option('Artist — manages only their room', 'artist'), new Option('Admin — manages everything', 'admin'));
+  grid.append(field('Invite email (optional, locks the invite to it)', email), field('Role', role), field('Assigned room (artists)', room));
+  const submit = el('button', 'Create invite link', 'primary');
+  submit.type = 'submit';
+  const row = el('div', undefined, 'row');
+  row.append(submit);
+  form.append(grid, row);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const data = await apiJson<{ inviteUrl: string }>('admin/invites', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: email.value.trim() || undefined, role: role.value, artistId: room.value }),
+      });
+      inviteLink = data.inviteUrl;
+      statusMessage = 'Invite link created — copy it below and send it to the artist.';
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Could not create invite.';
+    }
+    render();
+  });
+  card.append(form);
+  if (inviteLink) {
+    const box = el('div', undefined, 'card banner');
+    const input = textInput(inviteLink);
+    input.readOnly = true;
+    input.addEventListener('click', () => input.select());
+    box.append(el('strong', 'Invite link (shown once):'), field('Copy and send this link', input));
+    card.append(box);
+  }
+  return card;
+}
+
+function artworkFormCard(): HTMLElement {
+  const editing = editingId ? artworks.find((work) => work.id === editingId) : undefined;
+  const card = el('section', undefined, 'card');
+  card.append(el('h2', editing ? `Edit painting — ${editing.titleEn ?? editing.title}` : 'Add a painting to the room'));
+  if (me?.role === 'artist' && !me.artistId) {
+    card.append(el('p', 'No room is assigned to your account yet, so you cannot hang paintings. Ask the admin to assign you a room.', 'muted'));
+    return card;
+  }
+
+  const form = el('form');
+  const grid = el('div', undefined, 'grid');
+  const title = textInput(editing?.titleEn ?? editing?.title ?? '');
+  title.required = true;
+  const year = textInput(editing?.year ?? '', 'e.g. 2026');
+  const room = el('select');
+  const roomOptions = me?.role === 'admin' ? artists : artists.filter((artist) => artist.id === me?.artistId);
   for (const artist of roomOptions) room.append(new Option(artist.name, artist.id));
   room.value = editing?.artistId ?? roomOptions[0]?.id ?? '';
-  room.disabled = session?.role !== 'admin';
-  roomLabel.append(room);
-
-  const widthLabel = el('label', 'Width (m)');
-  const width = el('input');
+  room.disabled = me?.role !== 'admin' || Boolean(editing);
+  const width = textInput(String(editing?.width ?? 1));
   width.type = 'number';
   width.step = '0.01';
-  width.min = '0.1';
-  width.value = String(editing?.width ?? 1);
-  widthLabel.append(width);
-
-  const heightLabel = el('label', 'Height (m)');
-  const height = el('input');
+  width.min = '0.05';
+  const height = textInput(String(editing?.height ?? 1.2));
   height.type = 'number';
   height.step = '0.01';
-  height.min = '0.1';
-  height.value = String(editing?.height ?? 1.2);
-  heightLabel.append(height);
-
-  const urlLabel = el('label', 'Image URL');
-  const url = el('input');
+  height.min = '0.05';
+  const description = textInput(editing?.descriptionEn ?? editing?.description ?? '', 'Shown on the artwork card');
+  const url = textInput(editing?.image?.startsWith('https://') ? editing.image : '', 'https://…');
   url.type = 'url';
-  url.placeholder = 'https://…';
-  url.value = editing && !editing.image.startsWith('data:') ? editing.image : '';
-  urlLabel.append(url);
-
-  const fileLabel = el('label', '…or upload image (demo: stored in this browser; production: R2)');
   const file = el('input');
   file.type = 'file';
-  file.accept = 'image/*';
-  fileLabel.append(file);
-
-  grid.append(titleLabel, yearLabel, roomLabel, widthLabel, heightLabel, urlLabel, fileLabel);
+  file.accept = 'image/jpeg,image/png,image/webp,image/avif,image/gif';
+  grid.append(
+    field('Title', title),
+    field('Year', year),
+    field('Room (artist)', room),
+    field('Width (m)', width),
+    field('Height (m)', height),
+    field('Description', description),
+    field('Image URL (https, if not uploading)', url),
+    field('…or upload image (JPEG/PNG/WebP/AVIF/GIF, max 8 MB)', file),
+  );
 
   const preview = el('img');
   preview.alt = 'Painting preview';
   preview.style.cssText = 'max-width:16rem;max-height:12rem;border-radius:12px;display:none';
   if (editing?.image) {
-    preview.src = editing.image;
+    preview.src = editing.image.startsWith('/') || editing.image.startsWith('http') ? editing.image : base + editing.image;
     preview.style.display = 'block';
   }
-  let uploadedDataUrl = '';
   file.addEventListener('change', () => {
     const chosen = file.files?.[0];
     if (!chosen) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      uploadedDataUrl = String(reader.result);
-      preview.src = uploadedDataUrl;
-      preview.style.display = 'block';
-    };
-    reader.readAsDataURL(chosen);
-  });
-  url.addEventListener('input', () => {
-    if (url.value) {
-      preview.src = url.value;
-      preview.style.display = 'block';
-    }
+    preview.src = URL.createObjectURL(chosen);
+    preview.style.display = 'block';
   });
 
   const submit = el('button', editing ? 'Save changes' : 'Hang painting in room', 'primary');
@@ -320,26 +524,27 @@ function artworkFormCard(): HTMLElement {
     row.append(cancel);
   }
   form.append(grid, preview, row);
-  form.addEventListener('submit', (event) => {
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const image = uploadedDataUrl || url.value.trim() || editing?.image || '';
-    if (!image) {
-      alert('Add an image URL or upload an image first.');
-      return;
+    submit.disabled = true;
+    const body = new FormData();
+    body.set('artistId', room.value);
+    body.set('title', title.value.trim());
+    body.set('year', year.value.trim());
+    body.set('width', width.value);
+    body.set('height', height.value);
+    body.set('description', description.value.trim());
+    if (file.files?.[0]) body.set('image', file.files[0]);
+    else if (url.value.trim()) body.set('imageUrl', url.value.trim());
+    try {
+      if (editing) await apiJson(`artworks/${encodeURIComponent(editing.id)}`, { method: 'PATCH', body });
+      else await apiJson('artworks', { method: 'POST', body });
+      statusMessage = editing ? 'Painting updated — it is live in the museum.' : 'Painting hung — it is live in the museum.';
+      editingId = null;
+      await refresh();
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Save failed.';
     }
-    const record: ArtworkRecord = {
-      id: editing?.id ?? `work-${Date.now()}`,
-      artistId: room.value,
-      title: title.value.trim(),
-      year: year.value.trim(),
-      image,
-      width: Math.max(0.1, Number(width.value) || 1),
-      height: Math.max(0.1, Number(height.value) || 1.2),
-    };
-    if (editing) data.artworks = data.artworks.map((work) => (work.id === editing.id ? record : work));
-    else data.artworks.push(record);
-    editingId = null;
-    save();
     render();
   });
   card.append(form);
@@ -349,16 +554,19 @@ function artworkFormCard(): HTMLElement {
 function artworksCard(): HTMLElement {
   const card = el('section', undefined, 'card');
   const works = visibleArtworks();
-  card.append(el('h2', session?.role === 'admin' ? `All paintings (${works.length})` : `My room — ${works.length} painting${works.length === 1 ? '' : 's'}`));
+  card.append(el('h2', me?.role === 'admin' ? `All paintings (${works.length})` : `My room — ${works.length} painting${works.length === 1 ? '' : 's'}`));
   const grid = el('div', undefined, 'works');
   for (const work of works) {
     const box = el('article', undefined, 'work');
     const image = el('img');
-    image.src = work.image;
-    image.alt = work.title;
+    image.src = !work.image ? '' : work.image.startsWith('/') || work.image.startsWith('http') ? work.image : base + work.image;
+    image.alt = work.titleEn ?? work.title;
     image.loading = 'lazy';
     const body = el('div');
-    body.append(el('strong', work.title), el('span', `${artistName(work.artistId)}${work.year ? ` · ${work.year}` : ''} · ${work.width}×${work.height} m`));
+    body.append(
+      el('strong', work.titleEn ?? work.title),
+      el('span', `${artistName(work.artistId)}${work.year ? ` · ${work.year}` : ''} · ${work.width}×${work.height} m`),
+    );
     const row = el('div', undefined, 'row');
     const edit = el('button', 'Edit');
     edit.addEventListener('click', () => {
@@ -367,11 +575,16 @@ function artworksCard(): HTMLElement {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
     const remove = el('button', 'Remove', 'danger');
-    remove.addEventListener('click', () => {
-      if (!confirm(`Remove "${work.title}" from the room?`)) return;
-      data.artworks = data.artworks.filter((entry) => entry.id !== work.id);
-      if (editingId === work.id) editingId = null;
-      save();
+    remove.addEventListener('click', async () => {
+      if (!confirm(`Remove "${work.titleEn ?? work.title}" from the room?`)) return;
+      try {
+        await apiJson(`artworks/${encodeURIComponent(work.id)}`, { method: 'DELETE' });
+        statusMessage = 'Painting removed from the museum.';
+        if (editingId === work.id) editingId = null;
+        await refresh();
+      } catch (error) {
+        statusMessage = error instanceof Error ? error.message : 'Remove failed.';
+      }
       render();
     });
     row.append(edit, remove);
@@ -384,31 +597,4 @@ function artworksCard(): HTMLElement {
   return card;
 }
 
-function dataCard(): HTMLElement {
-  const card = el('section', undefined, 'card');
-  card.append(el('h2', 'Catalog data'));
-  card.append(el('p', 'Export the current catalog as JSON (the shape the Cloudflare Worker/D1 API will serve), or reset the demo to the seeded artist rooms.', 'muted'));
-  const row = el('div', undefined, 'row');
-  const exportButton = el('button', 'Export catalog JSON');
-  exportButton.addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = 'naiam-art-museum-catalog.json';
-    link.click();
-    URL.revokeObjectURL(link.href);
-  });
-  const reset = el('button', 'Reset demo data', 'danger');
-  reset.addEventListener('click', () => {
-    if (!confirm('Reset artists and paintings to the demo seed?')) return;
-    data = seedData();
-    editingId = null;
-    save();
-    render();
-  });
-  row.append(exportButton, reset);
-  card.append(row);
-  return card;
-}
-
-render();
+void boot();

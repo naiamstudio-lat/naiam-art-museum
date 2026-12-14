@@ -1,0 +1,672 @@
+/**
+ * Naiam Art Museum — real Cloudflare backend (Pages Functions API).
+ *
+ * Same-origin API for the museum front-end:
+ * - Visitors: read-only public catalog + images (direct entry, no login).
+ * - Artists: sign in and manage only the paintings in their own room.
+ * - Admin: assigns one room per artist, invites users, manages everything.
+ *
+ * Storage: D1 (users, artists/rooms, artworks, sessions, invites) and
+ * painting images in R2 when the IMAGES binding exists, otherwise in the
+ * IMAGES_KV Workers KV namespace (R2 was not yet enabled on the account
+ * when this shipped; see docs/cloudflare-architecture.md). Reads check
+ * both stores, so enabling R2 later needs no data migration for old files.
+ *
+ * Auth: email + password (PBKDF2-HMAC-SHA256 via WebCrypto), opaque
+ * session tokens stored hashed in D1, HttpOnly Secure SameSite=Lax
+ * cookies, same-origin + custom-header CSRF checks on every mutation,
+ * and login rate limiting. Cloudflare Access was not enabled on the
+ * account, so this ships instead of faking Access; Access can later be
+ * layered in front of /admin as an extra gate.
+ *
+ * Role rules are enforced here, server-side — never trust the UI.
+ */
+
+interface D1Result<T = Record<string, unknown>> {
+  results: T[];
+}
+interface D1Statement {
+  bind(...values: unknown[]): D1Statement;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<D1Result<T>>;
+  run(): Promise<unknown>;
+}
+interface D1Database {
+  prepare(sql: string): D1Statement;
+  batch(statements: D1Statement[]): Promise<unknown>;
+}
+interface KVNamespace {
+  get(key: string, type: 'arrayBuffer'): Promise<ArrayBuffer | null>;
+  getWithMetadata(key: string, type: 'arrayBuffer'): Promise<{ value: ArrayBuffer | null; metadata: { contentType?: string } | null }>;
+  put(key: string, value: ArrayBuffer, options?: { metadata?: Record<string, string> }): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+interface R2Bucket {
+  get(key: string): Promise<{ body: ReadableStream; httpMetadata?: { contentType?: string } } | null>;
+  put(key: string, value: ArrayBuffer, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  delete(key: string): Promise<void>;
+}
+interface Env {
+  DB: D1Database;
+  IMAGES_KV?: KVNamespace;
+  IMAGES?: R2Bucket;
+}
+interface Context {
+  request: Request;
+  env: Env;
+}
+
+type Role = 'admin' | 'artist';
+interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  artist_id: string | null;
+}
+
+const SESSION_COOKIE = 'naiam_museum_session';
+const SESSION_DAYS = 30;
+const INVITE_DAYS = 14;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const PBKDF2_ITERATIONS = 150_000;
+const IMAGE_TYPES: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/avif': 'avif',
+  'image/gif': 'gif',
+};
+
+// ---------------------------------------------------------------- helpers
+
+function json(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders },
+  });
+}
+const fail = (status: number, error: string) => json({ error }, status);
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+function daysFromNow(days: number): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString();
+}
+function slugify(value: string): string {
+  return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
+}
+function isEmail(value: unknown): value is string {
+  return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) && value.length <= 254;
+}
+function cleanText(value: unknown, max = 500): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+function positiveNumber(value: unknown, max: number): number | null {
+  const n = typeof value === 'string' ? Number(value) : (value as number);
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= max ? n : null;
+}
+
+const encoder = new TextEncoder();
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+function fromBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+function randomToken(bytes = 32): string {
+  const raw = crypto.getRandomValues(new Uint8Array(bytes));
+  return toBase64(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: PBKDF2_ITERATIONS },
+    key,
+    256,
+  );
+  return `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${toBase64(salt)}$${toBase64(new Uint8Array(bits))}`;
+}
+async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2-sha256') return false;
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 2_000_000) return false;
+  const salt = fromBase64(parts[2]);
+  const expected = fromBase64(parts[3]);
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(
+    await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations }, key, expected.length * 8),
+  );
+  if (bits.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < bits.length; i++) diff |= bits[i] ^ expected[i];
+  return diff === 0;
+}
+
+// ------------------------------------------------------------------- auth
+
+function sessionCookie(token: string, maxAgeSeconds: number): string {
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAgeSeconds}`;
+}
+function readCookie(request: Request, name: string): string | null {
+  const header = request.headers.get('cookie') ?? '';
+  for (const part of header.split(';')) {
+    const [key, ...rest] = part.trim().split('=');
+    if (key === name) return rest.join('=');
+  }
+  return null;
+}
+
+async function currentUser(request: Request, env: Env): Promise<User | null> {
+  const token = readCookie(request, SESSION_COOKIE);
+  if (!token) return null;
+  const tokenHash = await sha256Hex(token);
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.email, u.name, u.role, u.artist_id
+       FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled_at IS NULL`,
+  )
+    .bind(tokenHash, nowIso())
+    .first<User>();
+  return row ?? null;
+}
+
+async function startSession(env: Env, userId: string): Promise<string> {
+  const token = randomToken();
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .bind(await sha256Hex(token), userId, daysFromNow(SESSION_DAYS), nowIso())
+    .run();
+  return sessionCookie(token, SESSION_DAYS * 86_400);
+}
+
+/** CSRF guard for mutations: same-origin Origin (when sent) + custom header. */
+function csrfOk(request: Request): boolean {
+  if (request.headers.get('x-naiam-admin') !== '1') return false;
+  const origin = request.headers.get('origin');
+  if (origin) {
+    try {
+      return new URL(origin).host === new URL(request.url).host;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function loginRateLimited(env: Env, email: string, ip: string): Promise<boolean> {
+  const since = new Date(Date.now() - 15 * 60_000).toISOString();
+  const row = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM login_attempts WHERE (email = ? OR ip = ?) AND ok = 0 AND created_at > ?',
+  )
+    .bind(email, ip, since)
+    .first<{ n: number }>();
+  return (row?.n ?? 0) >= 10;
+}
+
+// ---------------------------------------------------------------- storage
+
+async function storeImage(env: Env, key: string, bytes: ArrayBuffer, contentType: string): Promise<void> {
+  if (env.IMAGES) {
+    await env.IMAGES.put(key, bytes, { httpMetadata: { contentType } });
+    return;
+  }
+  if (!env.IMAGES_KV) throw new Error('No image storage binding configured');
+  await env.IMAGES_KV.put(key, bytes, { metadata: { contentType } });
+}
+async function deleteImage(env: Env, key: string | null): Promise<void> {
+  if (!key) return;
+  // Delete from both stores: an object may predate the R2 migration.
+  await Promise.allSettled([env.IMAGES?.delete(key), env.IMAGES_KV?.delete(key)]);
+}
+function sniffImageType(bytes: Uint8Array): string | null {
+  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes.length > 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif';
+  const head = String.fromCharCode(...bytes.slice(0, 16));
+  if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return 'image/webp';
+  if (head.slice(4, 12).startsWith('ftypavif') || head.slice(4, 12).startsWith('ftypavis')) return 'image/avif';
+  return null;
+}
+
+// ---------------------------------------------------------------- catalog
+
+interface ArtistRow {
+  id: string; name: string; bio: string; color: string; wall: string; sort_order: number;
+}
+interface ArtworkRow {
+  id: string; artist_id: string; title: string; title_en: string | null;
+  author: string | null; author_en: string | null; year: string | null;
+  location: string | null; location_en: string | null;
+  description: string | null; description_en: string | null;
+  width: number; height: number; image_key: string | null; image_url: string | null;
+  thumb_url: string | null; source_url: string | null; movement: string | null;
+  tour_json: string | null; sort_order: number;
+}
+
+function artworkToCatalog(row: ArtworkRow): Record<string, unknown> {
+  let tour: unknown;
+  try {
+    tour = row.tour_json ? JSON.parse(row.tour_json) : undefined;
+  } catch {
+    tour = undefined;
+  }
+  return {
+    id: row.id,
+    artistId: row.artist_id,
+    title: row.title,
+    titleEn: row.title_en ?? undefined,
+    author: row.author ?? undefined,
+    authorEn: row.author_en ?? undefined,
+    year: row.year ?? undefined,
+    location: row.location ?? undefined,
+    locationEn: row.location_en ?? undefined,
+    description: row.description ?? undefined,
+    descriptionEn: row.description_en ?? undefined,
+    width: row.width,
+    height: row.height,
+    image: row.image_key ? `/api/images/${row.image_key}` : (row.image_url ?? undefined),
+    thumb: row.thumb_url ?? undefined,
+    source: row.source_url ?? undefined,
+    movement: row.movement ?? undefined,
+    tour,
+  };
+}
+
+async function catalog(env: Env): Promise<Response> {
+  const artists = await env.DB.prepare(
+    'SELECT id, name, bio, color, wall, sort_order FROM artists ORDER BY sort_order, name',
+  ).all<ArtistRow>();
+  const artworks = await env.DB.prepare('SELECT * FROM artworks ORDER BY sort_order, title').all<ArtworkRow>();
+  return json(
+    {
+      artists: artists.results.map((a) => ({ id: a.id, name: a.name, bio: a.bio, color: a.color, wall: a.wall })),
+      artworks: artworks.results.map(artworkToCatalog),
+    },
+    200,
+    { 'cache-control': 'public, max-age=60' },
+  );
+}
+
+// ---------------------------------------------------------------- routing
+
+export async function onRequest(context: Context): Promise<Response> {
+  const { request, env } = context;
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const method = request.method.toUpperCase();
+
+  try {
+    // ---- public ------------------------------------------------------
+    if (method === 'GET' && path === '/api/catalog') return catalog(env);
+    if (method === 'GET' && path === '/api/health') {
+      const row = await env.DB.prepare('SELECT COUNT(*) AS artists FROM artists').first<{ artists: number }>();
+      return json({ ok: true, artists: row?.artists ?? 0, storage: env.IMAGES ? 'r2' : env.IMAGES_KV ? 'kv' : 'none' });
+    }
+    if (method === 'GET' && path.startsWith('/api/images/')) {
+      const key = decodeURIComponent(path.slice('/api/images/'.length));
+      if (!key || key.includes('..')) return fail(400, 'bad image key');
+      if (env.IMAGES) {
+        const object = await env.IMAGES.get(key);
+        if (object) {
+          return new Response(object.body, {
+            headers: {
+              'content-type': object.httpMetadata?.contentType ?? 'application/octet-stream',
+              'cache-control': 'public, max-age=31536000, immutable',
+            },
+          });
+        }
+      }
+      if (env.IMAGES_KV) {
+        const { value, metadata } = await env.IMAGES_KV.getWithMetadata(key, 'arrayBuffer');
+        if (value) {
+          return new Response(value, {
+            headers: {
+              'content-type': metadata?.contentType ?? 'application/octet-stream',
+              'cache-control': 'public, max-age=31536000, immutable',
+            },
+          });
+        }
+      }
+      return fail(404, 'image not found');
+    }
+
+    // ---- auth --------------------------------------------------------
+    if (method === 'POST' && path === '/api/auth/login') {
+      if (!csrfOk(request)) return fail(403, 'csrf check failed');
+      const body = (await request.json().catch(() => ({}))) as { email?: unknown; password?: unknown };
+      const email = cleanText(body.email, 254).toLowerCase();
+      const password = typeof body.password === 'string' ? body.password : '';
+      const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+      if (!isEmail(email) || !password) return fail(400, 'email and password required');
+      if (await loginRateLimited(env, email, ip)) return fail(429, 'too many failed attempts, try again in 15 minutes');
+      const user = await env.DB.prepare(
+        'SELECT id, email, name, role, artist_id, password_hash FROM users WHERE email = ? AND disabled_at IS NULL',
+      )
+        .bind(email)
+        .first<User & { password_hash: string }>();
+      const ok = user ? await verifyPassword(password, user.password_hash) : false;
+      await env.DB.prepare('INSERT INTO login_attempts (email, ip, ok, created_at) VALUES (?, ?, ?, ?)')
+        .bind(email, ip, ok ? 1 : 0, nowIso())
+        .run();
+      if (!user || !ok) return fail(401, 'invalid email or password');
+      const cookie = await startSession(env, user.id);
+      return json(
+        { user: { id: user.id, email: user.email, name: user.name, role: user.role, artistId: user.artist_id } },
+        200,
+        { 'set-cookie': cookie },
+      );
+    }
+
+    if (method === 'POST' && path === '/api/auth/accept-invite') {
+      if (!csrfOk(request)) return fail(403, 'csrf check failed');
+      const body = (await request.json().catch(() => ({}))) as {
+        token?: unknown; email?: unknown; name?: unknown; password?: unknown;
+      };
+      const token = cleanText(body.token, 200);
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (!token) return fail(400, 'invite token required');
+      if (password.length < 10) return fail(400, 'password must be at least 10 characters');
+      const invite = await env.DB.prepare(
+        'SELECT id, email, role, artist_id FROM invites WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?',
+      )
+        .bind(await sha256Hex(token), nowIso())
+        .first<{ id: string; email: string | null; role: Role; artist_id: string | null }>();
+      if (!invite) return fail(400, 'invite is invalid, expired or already used');
+      const email = (invite.email ?? cleanText(body.email, 254)).toLowerCase();
+      if (!isEmail(email)) return fail(400, 'valid email required');
+      const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+      if (existing) return fail(409, 'an account with this email already exists; sign in instead');
+      const userId = crypto.randomUUID();
+      const name = cleanText(body.name, 120) || email.split('@')[0];
+      await env.DB.batch([
+        env.DB.prepare(
+          'INSERT INTO users (id, email, name, role, artist_id, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ).bind(userId, email, name, invite.role, invite.artist_id, await hashPassword(password), nowIso()),
+        env.DB.prepare('UPDATE invites SET used_at = ? WHERE id = ?').bind(nowIso(), invite.id),
+      ]);
+      const cookie = await startSession(env, userId);
+      return json({ user: { id: userId, email, name, role: invite.role, artistId: invite.artist_id } }, 201, {
+        'set-cookie': cookie,
+      });
+    }
+
+    if (method === 'POST' && path === '/api/auth/logout') {
+      if (!csrfOk(request)) return fail(403, 'csrf check failed');
+      const token = readCookie(request, SESSION_COOKIE);
+      if (token) {
+        await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256Hex(token)).run();
+      }
+      return json({ ok: true }, 200, { 'set-cookie': sessionCookie('', 0) });
+    }
+
+    // ---- everything below requires a signed-in user ------------------
+    const user = await currentUser(request, env);
+    if (method === 'GET' && path === '/api/me') {
+      if (!user) return fail(401, 'not signed in');
+      return json({ user: { id: user.id, email: user.email, name: user.name, role: user.role, artistId: user.artist_id } });
+    }
+    if (!user) return fail(401, 'not signed in');
+    if (method !== 'GET' && !csrfOk(request)) return fail(403, 'csrf check failed');
+    const isAdmin = user.role === 'admin';
+    const canEditRoom = (artistId: string) => isAdmin || user.artist_id === artistId;
+
+    // ---- artists / rooms ---------------------------------------------
+    if (method === 'POST' && path === '/api/artists') {
+      if (!isAdmin) return fail(403, 'admin only');
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const name = cleanText(body.name, 120);
+      if (!name) return fail(400, 'artist name required');
+      const id = slugify(cleanText(body.id, 80) || name) || crypto.randomUUID();
+      const existing = await env.DB.prepare('SELECT id FROM artists WHERE id = ?').bind(id).first();
+      if (existing) return fail(409, 'an artist room with this id already exists');
+      const order = await env.DB.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM artists').first<{ next: number }>();
+      await env.DB.prepare(
+        'INSERT INTO artists (id, name, bio, color, wall, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+        .bind(
+          id,
+          name,
+          cleanText(body.bio, 1000),
+          /^#[0-9a-f]{6}$/i.test(cleanText(body.color, 7)) ? cleanText(body.color, 7) : '#2ee6c8',
+          /^#[0-9a-f]{6}$/i.test(cleanText(body.wall, 7)) ? cleanText(body.wall, 7) : '#26262f',
+          order?.next ?? 0,
+          nowIso(),
+        )
+        .run();
+      return json({ artist: { id, name } }, 201);
+    }
+
+    const artistMatch = path.match(/^\/api\/artists\/([^/]+)$/);
+    if (artistMatch && method === 'PATCH') {
+      const artistId = decodeURIComponent(artistMatch[1]);
+      if (!canEditRoom(artistId)) return fail(403, 'not your room');
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const name = body.name === undefined ? null : cleanText(body.name, 120) || null;
+      const bio = body.bio === undefined ? null : cleanText(body.bio, 1000);
+      const color = typeof body.color === 'string' && /^#[0-9a-f]{6}$/i.test(body.color) ? body.color : null;
+      const wall = isAdmin && typeof body.wall === 'string' && /^#[0-9a-f]{6}$/i.test(body.wall) ? body.wall : null;
+      const result = await env.DB.prepare(
+        `UPDATE artists SET name = COALESCE(?, name), bio = COALESCE(?, bio),
+                color = COALESCE(?, color), wall = COALESCE(?, wall) WHERE id = ?`,
+      )
+        .bind(name, bio, color, wall, artistId)
+        .run() as { meta?: { changes?: number } };
+      if (!result.meta?.changes) return fail(404, 'artist room not found');
+      return json({ ok: true });
+    }
+    if (artistMatch && method === 'DELETE') {
+      if (!isAdmin) return fail(403, 'admin only');
+      const artistId = decodeURIComponent(artistMatch[1]);
+      const works = await env.DB.prepare('SELECT image_key FROM artworks WHERE artist_id = ?')
+        .bind(artistId)
+        .all<{ image_key: string | null }>();
+      for (const work of works.results) await deleteImage(env, work.image_key);
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM artworks WHERE artist_id = ?').bind(artistId),
+        env.DB.prepare('UPDATE users SET artist_id = NULL WHERE artist_id = ?').bind(artistId),
+        env.DB.prepare('DELETE FROM artists WHERE id = ?').bind(artistId),
+      ]);
+      return json({ ok: true });
+    }
+
+    // ---- artworks ------------------------------------------------------
+    if (method === 'POST' && path === '/api/artworks') {
+      const form = await request.formData().catch(() => null);
+      if (!form) return fail(400, 'multipart form required');
+      const artistId = cleanText(form.get('artistId'), 80);
+      if (!artistId || !canEditRoom(artistId)) return fail(403, 'not your room');
+      const artist = await env.DB.prepare('SELECT id FROM artists WHERE id = ?').bind(artistId).first();
+      if (!artist) return fail(404, 'artist room not found');
+      const title = cleanText(form.get('title'), 200);
+      const width = positiveNumber(form.get('width'), 20);
+      const height = positiveNumber(form.get('height'), 20);
+      if (!title || !width || !height) return fail(400, 'title and positive width/height in meters required');
+
+      let imageKey: string | null = null;
+      let imageUrl: string | null = null;
+      const file = form.get('image');
+      if (file instanceof File && file.size > 0) {
+        const uploaded = await readUploadedImage(file);
+        if ('error' in uploaded) return fail(400, uploaded.error);
+        imageKey = `artworks/${artistId}/${crypto.randomUUID()}.${IMAGE_TYPES[uploaded.contentType]}`;
+        await storeImage(env, imageKey, uploaded.bytes, uploaded.contentType);
+      } else {
+        imageUrl = cleanText(form.get('imageUrl'), 1000) || null;
+        if (!imageUrl || !/^https:\/\//.test(imageUrl)) return fail(400, 'upload an image file or provide an https image URL');
+      }
+
+      const id = `${slugify(title) || 'artwork'}-${crypto.randomUUID().slice(0, 8)}`;
+      const order = await env.DB.prepare(
+        'SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM artworks WHERE artist_id = ?',
+      )
+        .bind(artistId)
+        .first<{ next: number }>();
+      await env.DB.prepare(
+        `INSERT INTO artworks (id, artist_id, title, title_en, author, year, location, description,
+                               width, height, image_key, image_url, source_url, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          id, artistId, title, title,
+          cleanText(form.get('author'), 200) || null,
+          cleanText(form.get('year'), 40) || null,
+          cleanText(form.get('location'), 200) || null,
+          cleanText(form.get('description'), 2000) || null,
+          width, height, imageKey, imageUrl,
+          cleanText(form.get('source'), 1000) || null,
+          order?.next ?? 0, nowIso(), nowIso(),
+        )
+        .run();
+      return json({ artwork: { id, artistId, title, image: imageKey ? `/api/images/${imageKey}` : imageUrl } }, 201);
+    }
+
+    const artworkMatch = path.match(/^\/api\/artworks\/([^/]+)$/);
+    if (artworkMatch && (method === 'PATCH' || method === 'DELETE')) {
+      const artworkId = decodeURIComponent(artworkMatch[1]);
+      const existing = await env.DB.prepare('SELECT * FROM artworks WHERE id = ?')
+        .bind(artworkId)
+        .first<ArtworkRow>();
+      if (!existing) return fail(404, 'artwork not found');
+      if (!canEditRoom(existing.artist_id)) return fail(403, 'not your room');
+      if (method === 'DELETE') {
+        await env.DB.prepare('DELETE FROM artworks WHERE id = ?').bind(artworkId).run();
+        await deleteImage(env, existing.image_key);
+        return json({ ok: true });
+      }
+      const form = await request.formData().catch(() => null);
+      if (!form) return fail(400, 'multipart form required');
+      const title = cleanText(form.get('title'), 200) || existing.title;
+      const width = positiveNumber(form.get('width'), 20) ?? existing.width;
+      const height = positiveNumber(form.get('height'), 20) ?? existing.height;
+      let imageKey = existing.image_key;
+      let imageUrl = existing.image_url;
+      const file = form.get('image');
+      if (file instanceof File && file.size > 0) {
+        const uploaded = await readUploadedImage(file);
+        if ('error' in uploaded) return fail(400, uploaded.error);
+        const newKey = `artworks/${existing.artist_id}/${crypto.randomUUID()}.${IMAGE_TYPES[uploaded.contentType]}`;
+        await storeImage(env, newKey, uploaded.bytes, uploaded.contentType);
+        await deleteImage(env, existing.image_key);
+        imageKey = newKey;
+        imageUrl = null;
+      } else if (cleanText(form.get('imageUrl'), 1000)) {
+        const candidate = cleanText(form.get('imageUrl'), 1000);
+        if (!/^https:\/\//.test(candidate)) return fail(400, 'image URL must be https');
+        await deleteImage(env, existing.image_key);
+        imageKey = null;
+        imageUrl = candidate;
+      }
+      await env.DB.prepare(
+        `UPDATE artworks SET title = ?, title_en = ?, author = ?, year = ?, location = ?, description = ?,
+                width = ?, height = ?, image_key = ?, image_url = ?, source_url = ?, updated_at = ?
+          WHERE id = ?`,
+      )
+        .bind(
+          title, title,
+          cleanText(form.get('author'), 200) || existing.author,
+          cleanText(form.get('year'), 40) || existing.year,
+          cleanText(form.get('location'), 200) || existing.location,
+          cleanText(form.get('description'), 2000) || existing.description,
+          width, height, imageKey, imageUrl,
+          cleanText(form.get('source'), 1000) || existing.source_url,
+          nowIso(), artworkId,
+        )
+        .run();
+      return json({ ok: true, artwork: { id: artworkId, image: imageKey ? `/api/images/${imageKey}` : imageUrl } });
+    }
+
+    // ---- admin: users & invites ---------------------------------------
+    if (method === 'GET' && path === '/api/admin/users') {
+      if (!isAdmin) return fail(403, 'admin only');
+      const users = await env.DB.prepare(
+        'SELECT id, email, name, role, artist_id, disabled_at, created_at FROM users ORDER BY created_at',
+      ).all();
+      const invites = await env.DB.prepare(
+        'SELECT id, email, role, artist_id, expires_at, used_at, created_at FROM invites ORDER BY created_at DESC LIMIT 50',
+      ).all();
+      return json({ users: users.results, invites: invites.results });
+    }
+    if (method === 'POST' && path === '/api/admin/invites') {
+      if (!isAdmin) return fail(403, 'admin only');
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const role: Role = body.role === 'admin' ? 'admin' : 'artist';
+      const email = cleanText(body.email, 254).toLowerCase() || null;
+      if (email && !isEmail(email)) return fail(400, 'valid email required');
+      const artistId = role === 'artist' ? cleanText(body.artistId, 80) || null : null;
+      if (role === 'artist') {
+        if (!artistId) return fail(400, 'artist invites need an assigned room (artistId)');
+        const artist = await env.DB.prepare('SELECT id FROM artists WHERE id = ?').bind(artistId).first();
+        if (!artist) return fail(404, 'artist room not found');
+      }
+      const token = randomToken();
+      await env.DB.prepare(
+        'INSERT INTO invites (id, token_hash, email, role, artist_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+        .bind(crypto.randomUUID(), await sha256Hex(token), email, role, artistId, daysFromNow(INVITE_DAYS), nowIso())
+        .run();
+      // The plaintext token is returned exactly once, to the admin, who
+      // shares the link with the artist (no email delivery wired yet).
+      return json({ inviteUrl: `${url.origin}/admin?invite=${token}`, expiresInDays: INVITE_DAYS }, 201);
+    }
+    const userMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/);
+    if (userMatch && method === 'PATCH') {
+      if (!isAdmin) return fail(403, 'admin only');
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const artistId = body.artistId === null ? null : cleanText(body.artistId, 80) || null;
+      if (artistId) {
+        const artist = await env.DB.prepare('SELECT id FROM artists WHERE id = ?').bind(artistId).first();
+        if (!artist) return fail(404, 'artist room not found');
+      }
+      const disabled = body.disabled === true ? nowIso() : body.disabled === false ? null : undefined;
+      await env.DB.prepare(
+        'UPDATE users SET artist_id = ?, disabled_at = COALESCE(?, disabled_at) WHERE id = ?',
+      )
+        .bind(artistId, disabled ?? null, decodeURIComponent(userMatch[1]))
+        .run();
+      if (body.disabled === false) {
+        await env.DB.prepare('UPDATE users SET disabled_at = NULL WHERE id = ?')
+          .bind(decodeURIComponent(userMatch[1]))
+          .run();
+      }
+      return json({ ok: true });
+    }
+    if (userMatch && method === 'DELETE') {
+      if (!isAdmin) return fail(403, 'admin only');
+      const targetId = decodeURIComponent(userMatch[1]);
+      if (targetId === user.id) return fail(400, 'you cannot delete your own account');
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetId),
+        env.DB.prepare('DELETE FROM users WHERE id = ?').bind(targetId),
+      ]);
+      return json({ ok: true });
+    }
+
+    return fail(404, 'not found');
+  } catch (error) {
+    console.error('museum api error', error);
+    return fail(500, 'internal error');
+  }
+}
+
+async function readUploadedImage(
+  file: File,
+): Promise<{ bytes: ArrayBuffer; contentType: string } | { error: string }> {
+  if (file.size > MAX_IMAGE_BYTES) return { error: `image is too large (max ${MAX_IMAGE_BYTES / 1024 / 1024} MB)` };
+  const bytes = await file.arrayBuffer();
+  const sniffed = sniffImageType(new Uint8Array(bytes.slice(0, 16)));
+  if (!sniffed || !IMAGE_TYPES[sniffed]) {
+    return { error: 'only JPEG, PNG, WebP, AVIF or GIF images are accepted' };
+  }
+  // Trust the magic bytes, not the client-declared content type.
+  return { bytes, contentType: sniffed };
+}

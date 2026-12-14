@@ -3,13 +3,13 @@ import '@fontsource/cormorant-garamond/latin-600.css';
 import '@fontsource/source-sans-3/latin-400.css';
 import '@fontsource/source-sans-3/latin-600.css';
 import './style.css';
-import { loadArtworks, type Artwork } from './artworks/artworksData';
+import { loadCatalog, type Artwork } from './artworks/artworksData';
 import { prefetchImages } from './artworks/imageCache';
 import { artworkOf, pickArtworkPart, type ArtworkPart } from './artworks/pickArtwork';
 import { isNearArtwork } from './artworks/proximity';
 import { animateTourBadges } from './artworks/tourBadge';
 import { PlayerControls } from './controls/PlayerControls';
-import { ARTIST_ROOMS, artistRoomBio } from './data/artists';
+import { artistRoomBio, type ArtistRoom } from './data/artists';
 import { settings } from './data/settings';
 import { onLanguageChange } from './i18n/language';
 import { t } from './i18n/strings';
@@ -64,6 +64,7 @@ const controls = new PlayerControls(museum.camera, museum.renderer.domElement, r
 museum.onUpdate((delta) => controls.update(delta));
 
 let catalog: Artwork[] = [];
+let artistRooms: ArtistRoom[] = [];
 
 // Direct entry: visitors land straight inside the museum. No start screen,
 // no route builder, no "click to enter" funnel. A slim Naiam header stays
@@ -140,7 +141,7 @@ createControlsHint(container, controls);
 
 /** Build every artist room and place the visitor at the entrance of the first one. */
 async function createMuseum(): Promise<void> {
-  const plans = planRooms(catalog, ARTIST_ROOMS, settings.visit.perRoom);
+  const plans = planRooms(catalog, artistRooms, settings.visit.perRoom);
   rooms.plan(plans);
   const { position, lookAt } = rooms.start;
   museum.camera.position.set(position.x, settings.camera.eyeHeight, position.z);
@@ -290,9 +291,11 @@ document.addEventListener('keydown', (event) => {
 
 museum.start();
 
-// Local seed catalog (no CMS): build the artist rooms and enter immediately.
-loadArtworks(ARTIST_ROOMS.map((artist) => artist.id))
-  .then((artworks) => {
+// Live catalog from the Cloudflare API (D1 + R2/KV), bundled seed as
+// fallback: build the artist rooms and enter immediately, no start gate.
+loadCatalog()
+  .then(({ artists, artworks }) => {
+    artistRooms = artists;
     catalog = artworks;
     return createMuseum();
   })
