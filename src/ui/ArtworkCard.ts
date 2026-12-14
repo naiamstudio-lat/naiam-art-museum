@@ -194,22 +194,27 @@ function formatSize({ width, height }: Artwork): string {
   return `${cm(height)} × ${cm(width)} cm`;
 }
 
-/** Sale price and buy button, only when the artist set them in the admin panel. */
+/** Price, sold stamp and buy button, only when the artist set them in the panel. */
 function saleBlock(artwork: Artwork): string {
   const price =
     artwork.priceAmount === undefined
       ? ''
-      : `<p class="card__price">${escapeHtml(formatPrice(artwork.priceAmount, artwork.priceCurrency ?? 'USD', locale()))}</p>`;
+      : `<p class="card__price${artwork.isSold ? ' card__price--sold' : ''}">${escapeHtml(formatPrice(artwork.priceAmount, artwork.priceCurrency ?? 'USD', locale()))}</p>`;
+  // Sold stamp beside the price (or alone when no price is set). The buy
+  // button is hidden for sold works so visitors cannot click through.
+  const sold = artwork.isSold
+    ? `<span class="card__sold" role="status">${escapeHtml(t().card.sold)}</span>`
+    : '';
   const market = marketplaceOf(artwork.purchaseUrl);
   const buy =
-    market && artwork.purchaseUrl
+    !artwork.isSold && market && artwork.purchaseUrl
       ? `<a class="card__buy" href="${escapeHtml(artwork.purchaseUrl)}" target="_blank" rel="noopener noreferrer">
            <img class="card__buy-icon" src="${escapeHtml(market.faviconUrl)}" alt="" width="18" height="18" />
            <span>${escapeHtml(t().card.buyOn(market.name))}</span>
          </a>`
       : '';
-  if (!price && !buy) return '';
-  return `<div class="card__sale">${price}${buy}</div>`;
+  if (!price && !buy && !sold) return '';
+  return `<div class="card__sale">${price}${sold}${buy}</div>`;
 }
 
 function sourceLink(source: string | undefined): string {

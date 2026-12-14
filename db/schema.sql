@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS artworks (
   price_amount REAL,           -- optional sale price set by the artist
   price_currency TEXT,         -- USD/EUR/ARS/ETH/SOL/POL
   purchase_url TEXT,           -- optional https buy link (marketplace etc.)
+  is_sold INTEGER NOT NULL DEFAULT 0, -- 1 = sold: card shows VENDIDA/SOLD, buy button hidden
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT ''

@@ -60,6 +60,7 @@ export const es: Strings = {
     view: '⤢ Ver de cerca',
     image: (source) => `Imagen: ${source} ↗`,
     buyOn: (marketplace) => `Comprar en ${marketplace}`,
+    sold: 'Vendida',
     close: 'Cerrar la ficha',
     tapForDetails: 'Tocá para ver la ficha',
     clickForDetails: 'Click para ver la ficha',
@@ -203,5 +204,7 @@ export const es: Strings = {
     artistPhotoSaved: 'Foto del artista guardada — ya se ve en el cartel de la sala.',
     artistPhotoRemoved: 'Foto del artista quitada.',
     artistPhotoAlt: (name) => `Foto de ${name}`,
+    soldLabel: 'Obra vendida',
+    soldHelp: 'Marcá esta opción si la obra ya se vendió: la ficha muestra “Vendida” junto al precio y oculta el botón de compra.',
   },
 };

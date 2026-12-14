@@ -59,6 +59,7 @@ export const en: Strings = {
     view: '⤢ Take a closer look',
     image: (source) => `Image: ${source} ↗`,
     buyOn: (marketplace) => `Buy on ${marketplace}`,
+    sold: 'Sold',
     close: 'Close details',
     tapForDetails: 'Tap for details',
     clickForDetails: 'Click for details',
@@ -202,5 +203,7 @@ export const en: Strings = {
     artistPhotoSaved: 'Artist photo saved — it now shows on the room sign.',
     artistPhotoRemoved: 'Artist photo removed.',
     artistPhotoAlt: (name) => `Photo of ${name}`,
+    soldLabel: 'Sold',
+    soldHelp: 'Check this if the artwork has been sold: its card shows “Sold” beside the price and hides the buy button.',
   },
 };

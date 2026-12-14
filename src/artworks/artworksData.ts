@@ -51,6 +51,8 @@ export interface Artwork {
   priceCurrency?: string;
   /** Optional https purchase link (OpenSea, Rarible, Foundation, or any shop). */
   purchaseUrl?: string;
+  /** Sold: card shows a VENDIDA/SOLD stamp and hides the buy button. */
+  isSold?: boolean;
   /** Tappe della visita guidata, nell'ordine in cui vengono presentate. */
   tour?: TourStop[];
 }
@@ -215,6 +217,7 @@ function findProblem(entry: unknown, usedIds: ReadonlySet<string>, artistIds: re
   if (fields.year !== undefined && !isText(fields.year) && typeof fields.year !== 'number') return '"year" deve essere un testo o un numero';
   if (fields.priceAmount !== undefined && (typeof fields.priceAmount !== 'number' || fields.priceAmount < 0)) return '"priceAmount" must be a number of 0 or more';
   if (fields.purchaseUrl !== undefined && !(fields.purchaseUrl as string).startsWith('https://')) return '"purchaseUrl" must be an https URL';
+  if (fields.isSold !== undefined && typeof fields.isSold !== 'boolean') return '"isSold" must be a boolean';
   return null;
 }
 

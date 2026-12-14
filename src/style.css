@@ -2469,3 +2469,21 @@ button.pill[aria-pressed='true']:hover {
   .mobile-onboarding.is-open .mobile-onboarding__finger--look { animation: none; }
   .mobile-onboarding__finger--walk { transform: translateY(-1.4rem); }
 }
+
+/* --- Sold stamp on the catalogue card, beside the price --- */
+.card__sold {
+  display: inline-block;
+  padding: 0.22rem 0.85rem;
+  border: 2px solid #9f1239;
+  border-radius: 6px;
+  color: #9f1239;
+  background: rgb(159 18 57 / 0.06);
+  font-family: 'Source Sans 3', system-ui, sans-serif;
+  font-size: 0.95rem;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  transform: rotate(-2.5deg);
+  box-shadow: inset 0 0 0 1px rgb(159 18 57 / 0.25);
+}
+.card__price--sold { color: #6b6257; }

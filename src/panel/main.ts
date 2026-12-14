@@ -67,6 +67,7 @@ interface ArtworkRecord {
   priceAmount?: number;
   priceCurrency?: string;
   purchaseUrl?: string;
+  isSold?: boolean;
 }
 
 interface UserInfo {
@@ -973,6 +974,13 @@ function artworkFormCard(): HTMLElement {
   };
   purchaseUrl.addEventListener('input', updateMarketplacePreview);
   updateMarketplacePreview();
+  const sold = el('input');
+  sold.type = 'checkbox';
+  sold.className = 'sold-toggle';
+  sold.checked = editing?.isSold === true;
+  const soldField = field(t().admin.soldLabel, sold);
+  soldField.classList.add('sold-field');
+  const soldHelp = el('p', t().admin.soldHelp, 'muted small');
 
   grid.append(
     field('Title', title),
@@ -987,6 +995,7 @@ function artworkFormCard(): HTMLElement {
     field(t().admin.priceLabel, price),
     field(t().admin.currencyLabel, currency),
     field(t().admin.purchaseLinkLabel, purchaseUrl),
+    soldField,
   );
 
   const preview = el('img');
@@ -1016,7 +1025,7 @@ function artworkFormCard(): HTMLElement {
     });
     row.append(cancel);
   }
-  form.append(grid, marketplacePreview, preview, row);
+  form.append(grid, marketplacePreview, soldHelp, preview, row);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     submit.disabled = true;
@@ -1031,6 +1040,7 @@ function artworkFormCard(): HTMLElement {
     body.set('priceAmount', price.value.trim());
     body.set('priceCurrency', currency.value);
     body.set('purchaseUrl', purchaseUrl.value.trim());
+    body.set('isSold', sold.checked ? '1' : '0');
     if (file.files?.[0]) body.set('image', file.files[0]);
     else if (url.value.trim()) body.set('imageUrl', url.value.trim());
     try {
@@ -1067,8 +1077,9 @@ function artworksCard(): HTMLElement {
     if (work.priceAmount !== undefined) {
       body.append(el('span', formatPrice(work.priceAmount, work.priceCurrency ?? 'USD', locale()), 'price'));
     }
+    if (work.isSold) body.append(el('span', t().card.sold, 'sold-badge'));
     const market = marketplaceOf(work.purchaseUrl);
-    if (market && work.purchaseUrl) {
+    if (!work.isSold && market && work.purchaseUrl) {
       const buy = el('a', undefined, 'buy-chip');
       buy.href = work.purchaseUrl;
       buy.target = '_blank';

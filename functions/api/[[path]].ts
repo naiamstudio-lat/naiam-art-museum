@@ -335,11 +335,12 @@ function parseLimitOverride(value: unknown, kind: 'artworks' | 'mb'): number | n
 /** Optional sale price + purchase link from an artwork form. */
 function parsePriceAndLink(
   form: FormData,
-  existing?: { price_amount?: number | null; price_currency?: string | null; purchase_url?: string | null },
-): { priceAmount: number | null; priceCurrency: string | null; purchaseUrl: string | null } | { error: string } {
+  existing?: { price_amount?: number | null; price_currency?: string | null; purchase_url?: string | null; is_sold?: number | null },
+): { priceAmount: number | null; priceCurrency: string | null; purchaseUrl: string | null; isSold: boolean } | { error: string } {
   let priceAmount = existing?.price_amount ?? null;
   let priceCurrency = existing?.price_currency ?? null;
   let purchaseUrl = existing?.purchase_url ?? null;
+  let isSold = existing?.is_sold === 1;
 
   if (form.has('priceAmount')) {
     const raw = cleanText(form.get('priceAmount'), 40);
@@ -374,7 +375,13 @@ function parsePriceAndLink(
       purchaseUrl = url.toString();
     }
   }
-  return { priceAmount, priceCurrency, purchaseUrl };
+  if (form.has('isSold')) {
+    const raw = cleanText(form.get('isSold'), 10).toLowerCase();
+    if (['1', 'true', 'on', 'yes'].includes(raw)) isSold = true;
+    else if (['0', 'false', 'off', 'no', ''].includes(raw)) isSold = false;
+    else return { error: 'isSold must be true or false' };
+  }
+  return { priceAmount, priceCurrency, purchaseUrl, isSold };
 }
 
 // ---------------------------------------------------------------- storage
@@ -535,6 +542,7 @@ interface ArtworkRow {
   width: number; height: number; image_key: string | null; image_url: string | null;
   thumb_url: string | null; source_url: string | null; movement: string | null;
   price_amount?: number | null; price_currency?: string | null; purchase_url?: string | null;
+  is_sold?: number | null;
   tour_json: string | null; sort_order: number;
 }
 
@@ -568,6 +576,7 @@ function artworkToCatalog(row: ArtworkRow): Record<string, unknown> {
     priceAmount: row.price_amount ?? undefined,
     priceCurrency: row.price_currency ?? undefined,
     purchaseUrl: row.purchase_url ?? undefined,
+    isSold: row.is_sold === 1,
     tour,
   };
 }
@@ -979,8 +988,8 @@ export async function onRequest(context: Context): Promise<Response> {
       await env.DB.prepare(
         `INSERT INTO artworks (id, artist_id, title, title_en, author, year, technique, location, description,
                                width, height, image_key, image_url, source_url, sort_order, created_at, updated_at,
-                               price_amount, price_currency, purchase_url)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                               price_amount, price_currency, purchase_url, is_sold)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
         .bind(
           id, artistId, title, title,
@@ -992,7 +1001,7 @@ export async function onRequest(context: Context): Promise<Response> {
           width, height, imageKey, imageUrl,
           cleanText(form.get('source'), 1000) || null,
           order?.next ?? 0, nowIso(), nowIso(),
-          sale.priceAmount, sale.priceCurrency, sale.purchaseUrl,
+          sale.priceAmount, sale.priceCurrency, sale.purchaseUrl, sale.isSold ? 1 : 0,
         )
         .run();
       return json({ artwork: { id, artistId, title, image: imageKey ? `/api/images/${imageKey}` : imageUrl } }, 201);
@@ -1044,7 +1053,7 @@ export async function onRequest(context: Context): Promise<Response> {
       await env.DB.prepare(
         `UPDATE artworks SET title = ?, title_en = ?, author = ?, year = ?, technique = ?, location = ?, description = ?,
                 width = ?, height = ?, image_key = ?, image_url = ?, source_url = ?, updated_at = ?,
-                price_amount = ?, price_currency = ?, purchase_url = ?
+                price_amount = ?, price_currency = ?, purchase_url = ?, is_sold = ?
           WHERE id = ?`,
       )
         .bind(
@@ -1056,7 +1065,7 @@ export async function onRequest(context: Context): Promise<Response> {
           textField('description', 2000, existing.description),
           width, height, imageKey, imageUrl,
           cleanText(form.get('source'), 1000) || existing.source_url,
-          nowIso(), sale.priceAmount, sale.priceCurrency, sale.purchaseUrl, artworkId,
+          nowIso(), sale.priceAmount, sale.priceCurrency, sale.purchaseUrl, sale.isSold ? 1 : 0, artworkId,
         )
         .run();
       return json({ ok: true, artwork: { id: artworkId, image: imageKey ? `/api/images/${imageKey}` : imageUrl } });

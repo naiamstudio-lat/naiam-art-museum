@@ -58,6 +58,7 @@ export interface Strings {
     view: string;
     image: (source: string) => string;
     buyOn: (marketplace: string) => string;
+    sold: string;
     close: string;
     tapForDetails: string;
     clickForDetails: string;
@@ -189,6 +190,8 @@ export interface Strings {
     artistPhotoSaved: string;
     artistPhotoRemoved: string;
     artistPhotoAlt: (name: string) => string;
+    soldLabel: string;
+    soldHelp: string;
   };
 }
 
