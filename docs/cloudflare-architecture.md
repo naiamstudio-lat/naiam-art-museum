@@ -182,6 +182,30 @@ clickable and is not in the guided tour. Canvas texture (1536×1024)
 wraps long names and supports accents/ñ; it redraws on language
 change. Migration: `db/migrations/2026-12-14-exhibition-title.sql`.
 
+## Catalogue card, technique/date & room publication
+
+- Tapping/clicking a painting opens a cream catalogue/placard card:
+  serif title at the top, italic technique + date, the artwork image
+  centered, artist/dimensions/location, then the description under
+  "Significado" (ES) / "About this work" (EN), with price, buy button
+  and audio-guide button inside the same card. Walking close only
+  shows the small hint chip; nothing opens on proximity.
+- `artworks.technique` (+ `technique_en` for the demo backfill) is
+  artist-editable free text ("Pintura sobre papel", "Oil on canvas").
+  The existing `year` column is the flexible date label ("1889",
+  "c. 1665", "1907-1908"). The 35 demo works were backfilled with
+  technique in ES/EN; their dates and descriptions already existed
+  (Italian originals + English `description_en`; user content is not
+  auto-translated).
+- `artists.is_published`: existing/demo rooms are published; **new
+  rooms start hidden** and only the admin can publish/hide a room
+  (Artists & rooms toggle; artists see their status read-only and get
+  403 if they try to change it). `GET /api/catalog` is viewer-aware:
+  visitors get published rooms only, the admin gets all rooms, an
+  artist also gets their own hidden room. Uploaded images of hidden
+  rooms return 404 to everyone except admin/owner.
+- Migration: `db/migrations/2026-12-14-technique-and-publication.sql`.
+
 ## Front-end wiring
 
 - Museum: `loadCatalog()` fetches `/api/catalog` first (so paintings hung
@@ -190,8 +214,9 @@ change. Migration: `db/migrations/2026-12-14-exhibition-title.sql`.
   direct entry, no start gate, mobile joystick intact.
 - Admin: real sign-in / invite acceptance; all data via the API. The old
   localStorage demo is gone.
-- A newly assigned artist room appears in the museum once it has at
-  least one painting (empty rooms are not built).
+- A newly assigned artist room appears in the museum once the admin
+  publishes it and it has at least one painting (empty rooms are not
+  built, hidden rooms are excluded from the visitor catalog).
 
 ## Operating notes
 

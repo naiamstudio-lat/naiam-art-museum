@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS artists (
   created_at TEXT NOT NULL DEFAULT '',
   max_artworks INTEGER,        -- per-artist override, NULL = global default
   max_upload_mb REAL,          -- per-artist override, NULL = global default
-  exhibition_title TEXT        -- optional, shown on the room title panel
+  exhibition_title TEXT,       -- optional, shown on the room title panel
+  is_published INTEGER NOT NULL DEFAULT 0 -- 0 = hidden from visitors until admin publishes
 );
 
 CREATE TABLE IF NOT EXISTS settings (
@@ -43,7 +44,9 @@ CREATE TABLE IF NOT EXISTS artworks (
   title_en TEXT,
   author TEXT,
   author_en TEXT,
-  year TEXT,
+  year TEXT,                   -- flexible date label: "1889", "c. 1665", "1907-1908"
+  technique TEXT,              -- e.g. "Pintura sobre papel" (artist-editable)
+  technique_en TEXT,
   location TEXT,
   location_en TEXT,
   description TEXT,
