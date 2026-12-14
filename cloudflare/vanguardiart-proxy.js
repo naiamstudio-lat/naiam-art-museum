@@ -20,12 +20,17 @@ export default {
     const originUrl = new URL(url.pathname + url.search, `https://${ORIGIN}`);
 
     const headers = new Headers(request.headers);
-    // Never trust a client-sent country header; set it from Cloudflare's
-    // own geolocation so /api/locale keeps working through the proxy.
+    // Never trust client-sent internal headers: strip them, then set our
+    // own from Cloudflare's geolocation / this Worker's public host, so
+    // /api/locale and invite-link generation work through the proxy and
+    // cannot be spoofed from outside.
     headers.delete('x-vanguardiart-country');
+    headers.delete('x-forwarded-host');
+    headers.delete('x-forwarded-proto');
     const country = request.cf && request.cf.country;
     if (country) headers.set('x-vanguardiart-country', country);
     headers.set('x-forwarded-host', PUBLIC_HOST);
+    headers.set('x-forwarded-proto', 'https');
 
     const response = await fetch(originUrl, {
       method: request.method,

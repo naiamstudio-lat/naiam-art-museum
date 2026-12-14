@@ -224,18 +224,43 @@ async function startSession(env: Env, userId: string): Promise<string> {
   return sessionCookie(token, SESSION_DAYS * 86_400);
 }
 
-/** CSRF guard for mutations: same-origin Origin (when sent) + custom header. */
+/**
+ * Hosts that serve this museum. The public subdomain is proxied to the
+ * Pages origin by the vanguardiart-proxy Worker, so inside Pages the
+ * request URL host is naiam-art-museum.pages.dev while the browser's
+ * Origin is vanguardiart.naiamstudio.com. Comparing Origin only against
+ * the request URL therefore broke every mutation (incl. login) on the
+ * subdomain. Accept an Origin on any of our own hosts instead; the
+ * custom-header requirement and SameSite=Lax session cookie stay.
+ */
+const OWN_HOSTS = new Set(['vanguardiart.naiamstudio.com', 'naiam-art-museum.pages.dev']);
+
+/** CSRF guard for mutations: own-host Origin (when sent) + custom header. */
 function csrfOk(request: Request): boolean {
   if (request.headers.get('x-naiam-admin') !== '1') return false;
   const origin = request.headers.get('origin');
-  if (origin) {
-    try {
-      return new URL(origin).host === new URL(request.url).host;
-    } catch {
-      return false;
-    }
+  if (!origin) return true;
+  try {
+    const originUrl = new URL(origin);
+    const isLocal = originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1';
+    if (originUrl.protocol !== 'https:' && !isLocal) return false;
+    return (
+      originUrl.hostname === new URL(request.url).hostname || OWN_HOSTS.has(originUrl.hostname) || isLocal
+    );
+  } catch {
+    return false;
   }
-  return true;
+}
+
+/** Public origin for links (invite URLs) when served via the proxy. */
+function publicOrigin(request: Request): string {
+  const forwarded = (request.headers.get('x-forwarded-host') ?? '')
+    .split(',')[0]
+    .trim()
+    .split(':')[0]
+    .toLowerCase();
+  if (OWN_HOSTS.has(forwarded)) return `https://${forwarded}`;
+  return new URL(request.url).origin;
 }
 
 async function loginRateLimited(env: Env, email: string, ip: string): Promise<boolean> {
@@ -982,7 +1007,7 @@ export async function onRequest(context: Context): Promise<Response> {
         .run();
       // The plaintext token is returned exactly once, to the admin, who
       // shares the link with the artist (no email delivery wired yet).
-      return json({ inviteUrl: `${url.origin}/admin?invite=${token}`, expiresInDays: INVITE_DAYS }, 201);
+      return json({ inviteUrl: `${publicOrigin(request)}/admin?invite=${token}`, expiresInDays: INVITE_DAYS }, 201);
     }
     const userMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/);
     if (userMatch && method === 'PATCH') {
