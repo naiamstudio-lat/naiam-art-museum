@@ -11,7 +11,8 @@ import { animateTourBadges } from './artworks/tourBadge';
 import { PlayerControls } from './controls/PlayerControls';
 import { artistRoomBio, type ArtistRoom } from './data/artists';
 import { settings } from './data/settings';
-import { onLanguageChange } from './i18n/language';
+import { detectCountryLanguage, onLanguageChange } from './i18n/language';
+import { createLanguageToggle } from './i18n/LanguageToggle';
 import { t } from './i18n/strings';
 import { compareByYear, planRooms, roomTitle } from './rooms/plan';
 import { RoomManager, type RoomInfo } from './rooms/RoomManager';
@@ -79,34 +80,34 @@ header.innerHTML = `
   </a>
   <p class="naiam-header__room" aria-live="polite"></p>
   <nav class="naiam-header__actions">
-    <button type="button" class="naiam-header__button" data-action="artists">Artists</button>
-    <a class="naiam-header__button" href="${import.meta.env.BASE_URL}admin.html">Artist admin</a>
-    <button type="button" class="naiam-header__button" data-action="help" aria-label="How to visit">?</button>
+    <button type="button" class="naiam-header__button" data-action="artists"></button>
+    <a class="naiam-header__button" data-action="admin" href="${import.meta.env.BASE_URL}admin.html"></a>
+    <button type="button" class="naiam-header__button" data-action="help">?</button>
   </nav>`;
+header.querySelector('.naiam-header__actions')!.append(createLanguageToggle());
 container.append(header);
 const headerRoom = header.querySelector<HTMLElement>('.naiam-header__room')!;
 
 const loading = document.createElement('div');
 loading.className = 'naiam-loading';
-loading.innerHTML = `<img src="${import.meta.env.BASE_URL}naiam-logo.png" alt="" /><p>Entering the museum\u2026</p>`;
+loading.innerHTML = `<img src="${import.meta.env.BASE_URL}naiam-logo.png" alt="" /><p></p>`;
 container.append(loading);
 
 const help = document.createElement('div');
 help.className = 'naiam-help';
 help.hidden = true;
 help.innerHTML = `
-  <div class="naiam-help__card" role="dialog" aria-modal="true" aria-label="How to visit">
-    <h2>How to visit</h2>
+  <div class="naiam-help__card" role="dialog" aria-modal="true">
+    <h2></h2>
     <ul>
-      <li><strong>Move:</strong> W A S D or arrow keys \u00b7 on touch, the joystick</li>
-      <li><strong>Look around:</strong> click the scene, then move the mouse \u00b7 on touch, drag</li>
-      <li><strong>Each room belongs to one artist.</strong> Walk through the doors to visit the next artist.</li>
-      <li><strong>Artworks:</strong> stop at the rope in front of a painting for its card; click it for a close-up or the narrated audio guide.</li>
-      <li><strong>Map:</strong> top right, or press M.</li>
+      <li data-help="move"></li>
+      <li data-help="look"></li>
+      <li data-help="rooms"></li>
+      <li data-help="artworks"></li>
+      <li data-help="map"></li>
     </ul>
-    <p class="naiam-help__credit">Preview by <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> \u00b7 naiamstudio.com<br />
-    Built on <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum by zDarius21</a> (MIT). Demo rooms use public-domain artworks; sources are linked on each artwork card.</p>
-    <button type="button" class="naiam-header__button" data-action="close-help">Back to the museum</button>
+    <p class="naiam-help__credit"></p>
+    <button type="button" class="naiam-header__button" data-action="close-help"></button>
   </div>`;
 container.append(help);
 const setHelp = (open: boolean) => {
@@ -122,11 +123,11 @@ const directory = document.createElement('div');
 directory.className = 'naiam-help';
 directory.hidden = true;
 directory.innerHTML = `
-  <div class="naiam-help__card" role="dialog" aria-modal="true" aria-label="Artists">
-    <h2>Artists</h2>
-    <p>One room per artist. Pick an artist to go straight to their room.</p>
+  <div class="naiam-help__card" role="dialog" aria-modal="true">
+    <h2></h2>
+    <p data-directory-lead></p>
     <ul class="naiam-artists"></ul>
-    <button type="button" class="naiam-header__button" data-action="close-directory">Back to the museum</button>
+    <button type="button" class="naiam-header__button" data-action="close-directory"></button>
   </div>`;
 container.append(directory);
 const setDirectory = (open: boolean) => {
@@ -138,6 +139,34 @@ directory.querySelector('[data-action="close-directory"]')!.addEventListener('cl
 directory.addEventListener('click', (event) => { if (event.target === directory) setDirectory(false); });
 
 createControlsHint(container, controls);
+
+/** Navbar, help and directory chrome in the current language (ES/EN). */
+function renderChrome(): void {
+  const text = t();
+  document.title = text.page.title;
+  header.querySelector('[data-action="artists"]')!.textContent = text.nav.artists;
+  header.querySelector('[data-action="admin"]')!.textContent = text.nav.artistAdmin;
+  header.querySelector('[data-action="help"]')!.setAttribute('aria-label', text.nav.help);
+  const loadingText = loading.querySelector('p');
+  if (loadingText) loadingText.textContent = text.nav.entering;
+  const helpCard = help.querySelector('.naiam-help__card')!;
+  helpCard.setAttribute('aria-label', text.help.title);
+  helpCard.querySelector('h2')!.textContent = text.help.title;
+  for (const key of ['move', 'look', 'rooms', 'artworks', 'map'] as const) {
+    helpCard.querySelector(`[data-help="${key}"]`)!.innerHTML = text.help[key];
+  }
+  helpCard.querySelector('.naiam-help__credit')!.innerHTML = text.help.credit;
+  help.querySelector('[data-action="close-help"]')!.textContent = text.help.back;
+  const directoryCard = directory.querySelector('.naiam-help__card')!;
+  directoryCard.setAttribute('aria-label', text.directory.title);
+  directoryCard.querySelector('h2')!.textContent = text.directory.title;
+  directoryCard.querySelector('[data-directory-lead]')!.textContent = text.directory.lead;
+  directory.querySelector('[data-action="close-directory"]')!.textContent = text.directory.back;
+  const room = rooms.current;
+  if (room) headerRoom.textContent = text.room.caption(room.index + 1, rooms.rooms.length, roomTitle(room));
+}
+renderChrome();
+void detectCountryLanguage();
 
 /** Build every artist room and place the visitor at the entrance of the first one. */
 async function createMuseum(): Promise<void> {
@@ -200,6 +229,7 @@ function minimapRoom(room: RoomInfo, total: number) {
 // Cambiando lingua dalla schermata iniziale si rifanno i testi già nel museo: cartelli, targhette e la mappa.
 // La schermata e la scheda dell'opera si aggiornano da sole.
 onLanguageChange(() => {
+  renderChrome();
   rooms.refreshTexts();
   const room = rooms.current;
   if (room) minimap.setRoom(minimapRoom(room, rooms.rooms.length));
@@ -301,7 +331,7 @@ loadCatalog()
   })
   .catch((error: unknown) => {
     console.error('Could not load the artworks:', error);
-    loading.innerHTML = '<p>The museum could not load. Please try again later.</p>';
+    loading.innerHTML = `<p>${t().nav.loadError}</p>`;
   });
 
 // In sviluppo `museum`, `controls`, `rooms`, `tour`, `viewer`, `roomMap` e `startScreen` sono raggiungibili dalla console del browser, per il debug.

@@ -45,6 +45,11 @@ export interface Artwork {
   height: number;
   /** Pagina da cui proviene l'immagine, per esempio su Wikimedia Commons. */
   source?: string;
+  /** Optional sale price set by the artist in the admin panel. */
+  priceAmount?: number;
+  priceCurrency?: string;
+  /** Optional https purchase link (OpenSea, Rarible, Foundation, or any shop). */
+  purchaseUrl?: string;
   /** Tappe della visita guidata, nell'ordine in cui vengono presentate. */
   tour?: TourStop[];
 }
@@ -105,10 +110,11 @@ function parseArtists(value: unknown): ArtistRoom[] {
     const bio = isText(fields.bio) ? fields.bio : '';
     artists.push({
       id: fields.id,
-      name: { en: fields.name, it: fields.name },
-      bio: { en: bio, it: bio },
+      name: { en: fields.name, es: fields.name },
+      bio: { en: bio, es: bio },
       color: isText(fields.color) ? fields.color : '#2ee6c8',
       wall: isText(fields.wall) ? fields.wall : '#26262f',
+      exhibitionTitle: isText(fields.exhibitionTitle) ? fields.exhibitionTitle : undefined,
     });
   }
   return artists;
@@ -154,12 +160,14 @@ function withTexts(entry: CatalogArtwork): Artwork {
   const artwork: Artwork = {
     ...rest,
     texts: {
-      it: { title, author, location, description },
+      // User content is not translated: Spanish shows the original
+      // fields, English uses the *En fields when the artist provided them.
+      es: { title, author, location, description },
       en: {
-        title: orItalian(titleEn, title)!,
-        author: orItalian(authorEn, author),
-        location: orItalian(locationEn, location),
-        description: orItalian(descriptionEn, description),
+        title: orOriginal(titleEn, title)!,
+        author: orOriginal(authorEn, author),
+        location: orOriginal(locationEn, location),
+        description: orOriginal(descriptionEn, description),
       },
     },
   };
@@ -188,10 +196,12 @@ function findProblem(entry: unknown, usedIds: ReadonlySet<string>, artistIds: re
   if (!isPositive(fields.width) || !isPositive(fields.height)) return '"width" e "height" devono essere numeri positivi (metri)';
   if (!isText(fields.artistId)) return 'missing "artistId"';
   if (!artistIds.includes(fields.artistId)) return `artist "${fields.artistId}" is not in src/data/artists.ts`;
-  for (const key of ['titleEn', 'author', 'authorEn', 'location', 'locationEn', 'description', 'descriptionEn', 'image', 'thumb', 'source', 'movement']) {
+  for (const key of ['titleEn', 'author', 'authorEn', 'location', 'locationEn', 'description', 'descriptionEn', 'image', 'thumb', 'source', 'movement', 'priceCurrency', 'purchaseUrl']) {
     if (fields[key] !== undefined && typeof fields[key] !== 'string') return `"${key}" deve essere un testo`;
   }
   if (fields.year !== undefined && !isText(fields.year) && typeof fields.year !== 'number') return '"year" deve essere un testo o un numero';
+  if (fields.priceAmount !== undefined && (typeof fields.priceAmount !== 'number' || fields.priceAmount < 0)) return '"priceAmount" must be a number of 0 or more';
+  if (fields.purchaseUrl !== undefined && !(fields.purchaseUrl as string).startsWith('https://')) return '"purchaseUrl" must be an https URL';
   return null;
 }
 
@@ -208,13 +218,13 @@ function validTourStops(id: string, stops: unknown): TourStop[] {
       return [];
     }
     const { text, textEn, ...rest } = stop as Omit<TourStop, 'text'> & { text: string; textEn?: string };
-    return [{ ...rest, text: { it: text, en: orItalian(textEn, text)! } }];
+    return [{ ...rest, text: { es: text, en: orOriginal(textEn, text)! } }];
   });
 }
 
 /** Il testo inglese, o quello italiano se la traduzione manca o è vuota. */
-function orItalian(english: string | undefined, italian: string | undefined): string | undefined {
-  return isText(english) ? english : italian;
+function orOriginal(english: string | undefined, original: string | undefined): string | undefined {
+  return isText(english) ? english : original;
 }
 
 function findStopProblem(stop: unknown): string | null {

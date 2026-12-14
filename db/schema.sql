@@ -11,8 +11,19 @@ CREATE TABLE IF NOT EXISTS artists (
   color TEXT NOT NULL DEFAULT '#2ee6c8',
   wall TEXT NOT NULL DEFAULT '#26262f',
   sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT ''
+  created_at TEXT NOT NULL DEFAULT '',
+  max_artworks INTEGER,        -- per-artist override, NULL = global default
+  max_upload_mb REAL,          -- per-artist override, NULL = global default
+  exhibition_title TEXT        -- optional, shown on the room title panel
 );
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+INSERT OR IGNORE INTO settings (key, value) VALUES ('max_artworks_per_artist', '30');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('max_upload_mb', '8');
 
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
@@ -45,6 +56,9 @@ CREATE TABLE IF NOT EXISTS artworks (
   source_url TEXT,
   movement TEXT,
   tour_json TEXT,              -- guided-tour stops, optional
+  price_amount REAL,           -- optional sale price set by the artist
+  price_currency TEXT,         -- USD/EUR/ETH/SOL/POL
+  purchase_url TEXT,           -- optional https buy link (marketplace etc.)
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT ''

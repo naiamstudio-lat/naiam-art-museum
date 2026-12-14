@@ -10,6 +10,7 @@ import { planFloor, type PlacedRoom } from './floorPlan';
 import type { LayoutOptions } from './layout';
 import { LightPool } from './LightPool';
 import { roomTitle, type RoomPlan } from './plan';
+import { createTitlePanel, type TitlePanel } from './titlePanel';
 
 /** Una sala del percorso, costruita o no, al suo posto nella pianta. Il titolo, nella lingua scelta, si ricava con roomTitle. */
 export interface RoomInfo extends Pick<RoomPlan, 'artist' | 'part'>, PlacedRoom {
@@ -43,6 +44,8 @@ interface Slot {
   room: Room | null;
   /** I quadri, solo nelle sale arredate. */
   artworks: THREE.Group | null;
+  /** Central exhibition title panel (furniture, not an artwork). */
+  panel: TitlePanel | null;
   images: 'none' | 'loading' | 'loaded';
   /** Aumenta quando la sala perde i quadri o le immagini: i caricamenti ancora in corso capiscono di essere superati. */
   generation: number;
@@ -119,6 +122,7 @@ export class RoomManager {
       info: { index, artist: plan.artist, part: plan.part, ...floor[index] },
       room: null,
       artworks: null,
+      panel: null,
       images: 'none',
       generation: 0,
     }));
@@ -242,6 +246,7 @@ export class RoomManager {
   refreshTexts(): void {
     for (const slot of this.slots) {
       slot.room?.setSigns(this.signsOf(slot.info));
+      slot.panel?.redraw();
       for (const group of slot.artworks?.children ?? []) {
         const label = group.getObjectByName('label');
         if (label instanceof THREE.Mesh) redrawLabel(label, artworkOf(group));
@@ -290,6 +295,15 @@ export class RoomManager {
     this.colliders.push(...room.colliders);
     slot.artworks = hangArtworks(slot.info.layout.placed, room, this.options.hang);
     this.artworksRoot.add(slot.artworks);
+    slot.panel = createTitlePanel(
+      slot.info.artist,
+      slot.info.part,
+      slot.info.bounds,
+      slot.info.doors.previous ?? 'sud',
+      this.options.hang.maxAnisotropy,
+    );
+    this.roomsGroup.add(slot.panel.group);
+    this.colliders.push(slot.panel.collider);
   }
 
   /** Toglie quadri e transenne, e lascia la sala vuota. */
@@ -300,6 +314,14 @@ export class RoomManager {
     slot.images = 'none';
     slot.artworks = null;
 
+    if (slot.panel) {
+      this.roomsGroup.remove(slot.panel.group);
+      const panelCollider = slot.panel.collider;
+      const keptColliders = this.colliders.filter((collider) => collider !== panelCollider);
+      this.colliders.splice(0, this.colliders.length, ...keptColliders);
+      slot.panel.dispose();
+      slot.panel = null;
+    }
     const removed = new Set(room.colliders);
     const kept = this.colliders.filter((collider) => !removed.has(collider));
     this.colliders.splice(0, this.colliders.length, ...kept);

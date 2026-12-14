@@ -9,12 +9,40 @@
  * Visitors never sign in: they enter the museum directly, read-only.
  */
 
+import { formatPrice, marketplaceOf, PRICE_CURRENCIES } from '../marketplace';
+import { detectCountryLanguage, locale, onLanguageChange } from '../i18n/language';
+import { createLanguageToggle } from '../i18n/LanguageToggle';
+import { t } from '../i18n/strings';
+
 interface Artist {
   id: string;
   name: string;
   bio: string;
   color?: string;
   wall?: string;
+  maxArtworks?: number;
+  maxUploadMb?: number;
+  exhibitionTitle?: string;
+}
+
+interface LimitsInfo {
+  maxArtworksPerArtist: number;
+  maxUploadMb: number;
+  artworkCount: number;
+}
+
+interface AdminSettings {
+  global: { maxArtworksPerArtist: number; maxUploadMb: number };
+  maxUploadMbCap: number;
+  artists: {
+    id: string;
+    name: string;
+    artworkCount: number;
+    maxArtworksOverride: number | null;
+    maxUploadMbOverride: number | null;
+    effectiveMaxArtworks: number;
+    effectiveMaxUploadMb: number;
+  }[];
 }
 
 interface ArtworkRecord {
@@ -31,6 +59,9 @@ interface ArtworkRecord {
   description?: string;
   descriptionEn?: string;
   source?: string;
+  priceAmount?: number;
+  priceCurrency?: string;
+  purchaseUrl?: string;
 }
 
 interface UserInfo {
@@ -68,6 +99,8 @@ let artworks: ArtworkRecord[] = [];
 let adminUsers: AdminUser[] = [];
 let storage: StorageInfo | null = null;
 let storageError = '';
+let myLimits: LimitsInfo | null = null;
+let adminSettings: AdminSettings | null = null;
 let editingId: string | null = null;
 let statusMessage = '';
 let inviteLink = '';
@@ -112,6 +145,7 @@ async function refresh(): Promise<void> {
   if (me?.role === 'admin') {
     const data = await apiJson<{ users: AdminUser[] }>('admin/users');
     adminUsers = data.users;
+    adminSettings = await apiJson<AdminSettings>('admin/settings').catch(() => null);
     await refreshStorage();
   }
 }
@@ -147,8 +181,9 @@ function formatPercent(percent: number): string {
 
 async function boot(): Promise<void> {
   try {
-    const data = await apiJson<{ user: UserInfo }>('me');
+    const data = await apiJson<{ user: UserInfo; limits?: LimitsInfo }>('me');
     me = data.user;
+    myLimits = data.limits ?? null;
     await refresh();
   } catch {
     me = null;
@@ -166,7 +201,7 @@ function render(): void {
   const nav = el('nav');
   const museumLink = el('a', 'Open the museum', 'button');
   museumLink.href = base;
-  nav.append(museumLink);
+  nav.append(museumLink, createLanguageToggle());
   if (me) {
     nav.append(el('span', `${me.name} · ${me.role === 'admin' ? 'Admin' : `Artist — ${artistName(me.artistId ?? '')}`}`, 'muted'));
     const logout = el('button', 'Log out');
@@ -174,6 +209,8 @@ function render(): void {
       await apiFetch('auth/logout', { method: 'POST' }).catch(() => undefined);
       me = null;
       storage = null;
+      myLimits = null;
+      adminSettings = null;
       editingId = null;
       render();
     });
@@ -192,7 +229,7 @@ function render(): void {
   if (!me && inviteToken) main.append(acceptInviteCard(inviteToken));
   else if (!me) main.append(loginCard());
   else {
-    if (me.role === 'admin') main.append(storageCard(), artistsCard(), usersCard());
+    if (me.role === 'admin') main.append(storageCard(), limitsCard(), artistsCard(), usersCard());
     else main.append(myRoomCard());
     main.append(artworkFormCard(), artworksCard());
   }
@@ -249,6 +286,7 @@ function loginCard(): HTMLElement {
       });
       me = data.user;
       statusMessage = `Welcome back, ${me.name}.`;
+      myLimits = (await apiJson<{ limits?: LimitsInfo }>('me').catch((): { limits?: LimitsInfo } => ({}))).limits ?? null;
       await refresh();
       render();
     } catch (error) {
@@ -293,6 +331,7 @@ function acceptInviteCard(token: string): HTMLElement {
         body: JSON.stringify({ token, name: name.value.trim(), email: email.value.trim(), password: password.value }),
       });
       me = data.user;
+      myLimits = (await apiJson<{ limits?: LimitsInfo }>('me').catch((): { limits?: LimitsInfo } => ({}))).limits ?? null;
       history.replaceState(null, '', location.pathname);
       statusMessage = `Account created. Welcome, ${me.name}.`;
       await refresh();
@@ -314,11 +353,26 @@ function myRoomCard(): HTMLElement {
     card.append(el('p', 'No room is assigned to your account yet. Ask the admin to assign you a room.', 'muted'));
     return card;
   }
+  if (myLimits) {
+    card.append(
+      el(
+        'p',
+        t().admin.yourLimits(myLimits.artworkCount, myLimits.maxArtworksPerArtist, myLimits.maxUploadMb),
+        'muted',
+      ),
+    );
+  }
   const form = el('form');
   const grid = el('div', undefined, 'grid');
   const name = textInput(mine.name);
   const bio = textInput(mine.bio, 'Short bio shown in your room');
-  grid.append(field('Artist name shown in the room', name), field('Bio', bio));
+  const exhibitionTitle = textInput(mine.exhibitionTitle ?? '', 'El despertar Ikira');
+  grid.append(
+    field('Artist name shown in the room', name),
+    field('Bio', bio),
+    field(t().admin.exhibitionTitleLabel, exhibitionTitle),
+  );
+  card.append(el('p', t().admin.exhibitionTitleHelp, 'muted small'));
   const submit = el('button', 'Save room profile', 'primary');
   submit.type = 'submit';
   const row = el('div', undefined, 'row');
@@ -330,7 +384,11 @@ function myRoomCard(): HTMLElement {
       await apiJson(`artists/${encodeURIComponent(mine.id)}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: name.value.trim(), bio: bio.value.trim() }),
+        body: JSON.stringify({
+          name: name.value.trim(),
+          bio: bio.value.trim(),
+          exhibitionTitle: exhibitionTitle.value.trim(),
+        }),
       });
       statusMessage = 'Room profile saved.';
       await refresh();
@@ -346,8 +404,8 @@ function myRoomCard(): HTMLElement {
 function storageCard(): HTMLElement {
   const card = el('section', undefined, 'card storage-card');
   const heading = el('div', undefined, 'storage-heading');
-  heading.append(el('h2', 'Image storage'));
-  const refreshButton = el('button', 'Refresh');
+  heading.append(el('h2', t().admin.storageTitle));
+  const refreshButton = el('button', t().admin.refresh);
   refreshButton.addEventListener('click', async () => {
     refreshButton.disabled = true;
     await refreshStorage();
@@ -357,15 +415,15 @@ function storageCard(): HTMLElement {
   card.append(heading);
 
   if (!storage) {
-    card.append(el('p', storageError ? `Could not check storage: ${storageError}` : 'Checking storage…', 'muted'));
+    card.append(el('p', storageError ? t().admin.storageCheckFailed(storageError) : t().admin.checkingStorage, 'muted'));
     return card;
   }
 
   const backendName = storage.backend === 'r2' ? 'Cloudflare R2' : storage.backend === 'kv' ? 'Cloudflare Workers KV' : 'No storage bound';
   const summary = el('div', undefined, 'storage-summary');
   summary.append(
-    el('strong', `${formatBytes(storage.usedBytes)} of ${formatBytes(storage.limitBytes)}`, 'storage-used'),
-    el('span', `${formatPercent(storage.percent)} used · ${backendName}`, `storage-status ${storage.status}`),
+    el('strong', t().admin.usedOf(formatBytes(storage.usedBytes), formatBytes(storage.limitBytes)), 'storage-used'),
+    el('span', t().admin.percentUsed(formatPercent(storage.percent), backendName), `storage-status ${storage.status}`),
   );
   card.append(summary);
 
@@ -385,28 +443,95 @@ function storageCard(): HTMLElement {
   card.append(
     el(
       'p',
-      `${storage.imageCount} uploaded painting image${storage.imageCount === 1 ? '' : 's'} · ${storage.limitLabel} · checked ${Number.isNaN(checked.getTime()) ? storage.checkedAt : checked.toLocaleString()}`,
+      `${t().admin.uploadedImages(storage.imageCount)} · ${storage.limitLabel} · ${t().admin.checkedAt(Number.isNaN(checked.getTime()) ? storage.checkedAt : checked.toLocaleString(locale()))}`,
       'muted small',
     ),
   );
 
   if (storage.status === 'ok') {
-    card.append(el('p', 'You are well within the limit. Nothing to do.', 'small'));
+    card.append(el('p', t().admin.storageOk, 'small'));
   } else if (storage.backend === 'kv') {
     card.append(
       el(
         'p',
         storage.status === 'critical'
-          ? 'Storage is almost full. Enable R2 in the Cloudflare dashboard now, then ask Naiam to connect the bucket — uploads move to R2 and this gauge gets much more room.'
-          : 'Storage is filling up. Plan to enable R2 in the Cloudflare dashboard soon, then ask Naiam to connect the bucket before uploads start failing.',
+          ? t().admin.storageCriticalKv
+          : t().admin.storageWarningKv,
         'small storage-warning-text',
       ),
     );
   } else {
-    card.append(el('p', 'Storage is filling up. Review large uploads or plan a higher storage tier before it fills.', 'small storage-warning-text'));
+    card.append(el('p', t().admin.storageWarningOther, 'small storage-warning-text'));
   }
 
   card.append(el('p', storage.note, 'muted small'));
+  return card;
+}
+
+function limitsCard(): HTMLElement {
+  const card = el('section', undefined, 'card');
+  card.append(el('h2', t().admin.limitsTitle));
+  card.append(
+    el(
+      'p',
+      t().admin.limitsLead,
+      'muted',
+    ),
+  );
+  if (!adminSettings) {
+    card.append(el('p', t().admin.limitsLoadFailed, 'muted'));
+    return card;
+  }
+  const form = el('form');
+  const grid = el('div', undefined, 'grid');
+  const maxArtworks = textInput(String(adminSettings.global.maxArtworksPerArtist));
+  maxArtworks.type = 'number';
+  maxArtworks.min = '1';
+  maxArtworks.max = '500';
+  maxArtworks.step = '1';
+  maxArtworks.required = true;
+  const maxUpload = textInput(String(adminSettings.global.maxUploadMb));
+  maxUpload.type = 'number';
+  maxUpload.min = '0.1';
+  maxUpload.max = String(adminSettings.maxUploadMbCap);
+  maxUpload.step = '0.1';
+  maxUpload.required = true;
+  grid.append(
+    field(t().admin.globalMaxArtworks, maxArtworks),
+    field(t().admin.globalMaxUpload(adminSettings.maxUploadMbCap), maxUpload),
+  );
+  const submit = el('button', t().admin.saveGlobalLimits, 'primary');
+  submit.type = 'submit';
+  const row = el('div', undefined, 'row');
+  row.append(submit);
+  form.append(
+    grid,
+    el(
+      'p',
+      t().admin.limitsCapNote(adminSettings.maxUploadMbCap),
+      'muted small',
+    ),
+    row,
+  );
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      await apiJson('admin/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          maxArtworksPerArtist: Number(maxArtworks.value),
+          maxUploadMb: Number(maxUpload.value),
+        }),
+      });
+      statusMessage = t().admin.globalLimitsSaved;
+      await refresh();
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Could not save limits.';
+    }
+    render();
+  });
+  card.append(form);
   return card;
 }
 
@@ -418,11 +543,77 @@ function artistsCard(): HTMLElement {
   for (const artist of artists) {
     const count = artworks.filter((work) => work.artistId === artist.id).length;
     const box = el('div', undefined, 'card');
+    const settings = adminSettings?.artists.find((entry) => entry.id === artist.id);
     box.append(
       el('strong', artist.name),
       el('p', artist.bio, 'muted small'),
-      el('p', `${count} painting${count === 1 ? '' : 's'} · room id: ${artist.id}`, 'small'),
+      el(
+        'p',
+        settings
+          ? `${t().admin.paintingsOf(count, settings.effectiveMaxArtworks, settings.effectiveMaxUploadMb)} · room id: ${artist.id}`
+          : `${count} painting${count === 1 ? '' : 's'} · room id: ${artist.id}`,
+        'small',
+      ),
     );
+    if (settings && adminSettings) {
+      const overrideArtworks = textInput(
+        settings.maxArtworksOverride === null ? '' : String(settings.maxArtworksOverride),
+        t().admin.globalPlaceholder(String(adminSettings.global.maxArtworksPerArtist)),
+      );
+      overrideArtworks.type = 'number';
+      overrideArtworks.min = '1';
+      overrideArtworks.max = '500';
+      overrideArtworks.step = '1';
+      const overrideUpload = textInput(
+        settings.maxUploadMbOverride === null ? '' : String(settings.maxUploadMbOverride),
+        t().admin.globalPlaceholder(`${adminSettings.global.maxUploadMb} MB`),
+      );
+      overrideUpload.type = 'number';
+      overrideUpload.min = '0.1';
+      overrideUpload.max = String(adminSettings.maxUploadMbCap);
+      overrideUpload.step = '0.1';
+      const saveLimits = el('button', t().admin.saveArtistLimits);
+      saveLimits.addEventListener('click', async () => {
+        try {
+          await apiJson(`artists/${encodeURIComponent(artist.id)}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              maxArtworks: overrideArtworks.value.trim() === '' ? null : Number(overrideArtworks.value),
+              maxUploadMb: overrideUpload.value.trim() === '' ? null : Number(overrideUpload.value),
+            }),
+          });
+          statusMessage = t().admin.artistLimitsSaved(artist.name);
+          await refresh();
+        } catch (error) {
+          statusMessage = error instanceof Error ? error.message : 'Could not save artist limits.';
+        }
+        render();
+      });
+      const limitGrid = el('div', undefined, 'grid');
+      limitGrid.append(
+        field(t().admin.overrideArtworks, overrideArtworks),
+        field(t().admin.overrideUpload, overrideUpload),
+      );
+      box.append(limitGrid, saveLimits);
+    }
+    const exhibitionTitle = textInput(artist.exhibitionTitle ?? '', 'El despertar Ikira');
+    const saveTitle = el('button', t().admin.saveExhibitionTitle);
+    saveTitle.addEventListener('click', async () => {
+      try {
+        await apiJson(`artists/${encodeURIComponent(artist.id)}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ exhibitionTitle: exhibitionTitle.value.trim() }),
+        });
+        statusMessage = t().admin.saveExhibitionTitle + ' ✓';
+        await refresh();
+      } catch (error) {
+        statusMessage = error instanceof Error ? error.message : 'Save failed.';
+      }
+      render();
+    });
+    box.append(field(t().admin.exhibitionTitleLabel, exhibitionTitle), saveTitle);
     const remove = el('button', 'Delete room', 'danger');
     remove.addEventListener('click', async () => {
       if (!confirm(`Delete the room of ${artist.name} and all its paintings? This cannot be undone.`)) return;
@@ -445,7 +636,8 @@ function artistsCard(): HTMLElement {
   const name = textInput('', 'e.g. Sofia Rivera');
   name.required = true;
   const bio = textInput('', 'Short bio shown in the room');
-  grid.append(field('New artist name', name), field('Bio', bio));
+  const exhibitionTitle = textInput('', 'El despertar Ikira');
+  grid.append(field('New artist name', name), field('Bio', bio), field(t().admin.exhibitionTitleLabel, exhibitionTitle));
   const add = el('button', 'Add artist + room', 'primary');
   add.type = 'submit';
   const row = el('div', undefined, 'row');
@@ -457,7 +649,11 @@ function artistsCard(): HTMLElement {
       await apiJson('artists', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: name.value.trim(), bio: bio.value.trim() }),
+        body: JSON.stringify({
+          name: name.value.trim(),
+          bio: bio.value.trim(),
+          exhibitionTitle: exhibitionTitle.value.trim(),
+        }),
       });
       statusMessage = `Room created for ${name.value.trim()}. Now invite them below.`;
       await refresh();
@@ -598,6 +794,53 @@ function artworkFormCard(): HTMLElement {
   const file = el('input');
   file.type = 'file';
   file.accept = 'image/jpeg,image/png,image/webp,image/avif,image/gif';
+  const maxMbForRoom = () =>
+    artists.find((artist) => artist.id === room.value)?.maxUploadMb ?? myLimits?.maxUploadMb ?? 8;
+  const fileLabel = field(t().admin.uploadImageLabel(maxMbForRoom()), file);
+  room.addEventListener('change', () => {
+    fileLabel.firstChild!.textContent = t().admin.uploadImageLabel(maxMbForRoom());
+  });
+
+  const price = textInput(editing?.priceAmount === undefined ? '' : String(editing.priceAmount), 'e.g. 1200 or 0.5');
+  price.type = 'number';
+  price.min = '0';
+  price.step = 'any';
+  const currency = el('select');
+  for (const code of PRICE_CURRENCIES) currency.append(new Option(code, code));
+  currency.value = editing?.priceCurrency ?? 'USD';
+  const purchaseUrl = textInput(editing?.purchaseUrl ?? '', 'https://opensea.io/assets/…');
+  purchaseUrl.type = 'url';
+  const marketplacePreview = el('p', '', 'muted small marketplace-preview');
+  const updateMarketplacePreview = () => {
+    marketplacePreview.replaceChildren();
+    const value = purchaseUrl.value.trim();
+    if (!value) {
+      marketplacePreview.textContent = t().admin.purchaseLinkHelp;
+      return;
+    }
+    const market = marketplaceOf(value);
+    if (!market) {
+      marketplacePreview.textContent = t().admin.purchaseLinkInvalid;
+      return;
+    }
+    const icon = el('img');
+    icon.src = market.faviconUrl;
+    icon.alt = '';
+    icon.width = 16;
+    icon.height = 16;
+    icon.addEventListener('error', () => icon.remove());
+    marketplacePreview.append(
+      icon,
+      document.createTextNode(
+        market.recognized
+          ? ` ${t().admin.marketplaceDetected(market.name)}`
+          : ` ${t().admin.siteDetected(market.domain)}`,
+      ),
+    );
+  };
+  purchaseUrl.addEventListener('input', updateMarketplacePreview);
+  updateMarketplacePreview();
+
   grid.append(
     field('Title', title),
     field('Year', year),
@@ -606,7 +849,10 @@ function artworkFormCard(): HTMLElement {
     field('Height (m)', height),
     field('Description', description),
     field('Image URL (https, if not uploading)', url),
-    field('…or upload image (JPEG/PNG/WebP/AVIF/GIF, max 8 MB)', file),
+    fileLabel,
+    field(t().admin.priceLabel, price),
+    field(t().admin.currencyLabel, currency),
+    field(t().admin.purchaseLinkLabel, purchaseUrl),
   );
 
   const preview = el('img');
@@ -636,7 +882,7 @@ function artworkFormCard(): HTMLElement {
     });
     row.append(cancel);
   }
-  form.append(grid, preview, row);
+  form.append(grid, marketplacePreview, preview, row);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     submit.disabled = true;
@@ -647,6 +893,9 @@ function artworkFormCard(): HTMLElement {
     body.set('width', width.value);
     body.set('height', height.value);
     body.set('description', description.value.trim());
+    body.set('priceAmount', price.value.trim());
+    body.set('priceCurrency', currency.value);
+    body.set('purchaseUrl', purchaseUrl.value.trim());
     if (file.files?.[0]) body.set('image', file.files[0]);
     else if (url.value.trim()) body.set('imageUrl', url.value.trim());
     try {
@@ -680,6 +929,24 @@ function artworksCard(): HTMLElement {
       el('strong', work.titleEn ?? work.title),
       el('span', `${artistName(work.artistId)}${work.year ? ` · ${work.year}` : ''} · ${work.width}×${work.height} m`),
     );
+    if (work.priceAmount !== undefined) {
+      body.append(el('span', formatPrice(work.priceAmount, work.priceCurrency ?? 'USD', locale()), 'price'));
+    }
+    const market = marketplaceOf(work.purchaseUrl);
+    if (market && work.purchaseUrl) {
+      const buy = el('a', undefined, 'buy-chip');
+      buy.href = work.purchaseUrl;
+      buy.target = '_blank';
+      buy.rel = 'noopener noreferrer';
+      const icon = el('img');
+      icon.src = market.faviconUrl;
+      icon.alt = '';
+      icon.width = 16;
+      icon.height = 16;
+      icon.addEventListener('error', () => icon.remove());
+      buy.append(icon, document.createTextNode(t().admin.buyOn(market.name)));
+      body.append(buy);
+    }
     const row = el('div', undefined, 'row');
     const edit = el('button', 'Edit');
     edit.addEventListener('click', () => {
@@ -710,4 +977,6 @@ function artworksCard(): HTMLElement {
   return card;
 }
 
+onLanguageChange(() => render());
+void detectCountryLanguage();
 void boot();

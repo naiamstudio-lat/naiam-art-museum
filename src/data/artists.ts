@@ -16,6 +16,8 @@ export interface ArtistRoom {
   color: string;
   /** Wall color of the artist's room (dark Naiam showroom palette). */
   wall: string;
+  /** Optional exhibition title shown on the room's central title panel. */
+  exhibitionTitle?: string;
 }
 
 const WALLS = { charcoal: '#26262f', deepTeal: '#1e2e2c', deepViolet: '#2b2138' } as const;
@@ -28,80 +30,80 @@ const WALLS = { charcoal: '#26262f', deepTeal: '#1e2e2c', deepViolet: '#2b2138' 
 export const ARTIST_ROOMS: readonly ArtistRoom[] = [
   {
     id: 'leonardo-da-vinci',
-    name: { en: 'Leonardo da Vinci', it: 'Leonardo da Vinci' },
+    name: { en: 'Leonardo da Vinci', es: 'Leonardo da Vinci' },
     bio: {
       en: 'Renaissance master of painting, anatomy and invention. Demo room with public-domain works.',
-      it: 'Maestro rinascimentale di pittura, anatomia e invenzione. Sala demo con opere di dominio pubblico.',
+      es: 'Maestro renacentista de la pintura, la anatomía y la invención. Sala demo con obras de dominio público.',
     },
     color: '#2ee6c8',
     wall: WALLS.charcoal,
   },
   {
     id: 'caravaggio',
-    name: { en: 'Caravaggio', it: 'Caravaggio' },
+    name: { en: 'Caravaggio', es: 'Caravaggio' },
     bio: {
       en: 'Baroque painter of dramatic light and shadow. Demo room with public-domain works.',
-      it: 'Pittore barocco di luci e ombre drammatiche. Sala demo con opere di dominio pubblico.',
+      es: 'Pintor barroco de luces y sombras dramáticas. Sala demo con obras de dominio público.',
     },
     color: '#a78bfa',
     wall: WALLS.deepViolet,
   },
   {
     id: 'rembrandt',
-    name: { en: 'Rembrandt', it: 'Rembrandt' },
+    name: { en: 'Rembrandt', es: 'Rembrandt' },
     bio: {
       en: 'Dutch Golden Age master of portraiture and etching. Demo room with public-domain works.',
-      it: "Maestro olandese del ritratto e dell'incisione. Sala demo con opere di dominio pubblico.",
+      es: "Maestro holandés del retrato y el grabado. Sala demo con obras de dominio público.",
     },
     color: '#2ee6c8',
     wall: WALLS.deepTeal,
   },
   {
     id: 'johannes-vermeer',
-    name: { en: 'Johannes Vermeer', it: 'Johannes Vermeer' },
+    name: { en: 'Johannes Vermeer', es: 'Johannes Vermeer' },
     bio: {
       en: 'Painter of quiet interiors and luminous daylight. Demo room with public-domain works.',
-      it: 'Pittore di interni silenziosi e luce luminosa. Sala demo con opere di dominio pubblico.',
+      es: 'Pintor de interiores silenciosos y luz luminosa. Sala demo con obras de dominio público.',
     },
     color: '#a78bfa',
     wall: WALLS.charcoal,
   },
   {
     id: 'francisco-goya',
-    name: { en: 'Francisco Goya', it: 'Francisco Goya' },
+    name: { en: 'Francisco Goya', es: 'Francisco Goya' },
     bio: {
       en: 'Spanish painter between court portraiture and dark imagination. Demo room with public-domain works.',
-      it: 'Pittore spagnolo tra ritratto di corte e immaginazione oscura. Sala demo con opere di dominio pubblico.',
+      es: 'Pintor español entre el retrato de corte y la imaginación oscura. Sala demo con obras de dominio público.',
     },
     color: '#2ee6c8',
     wall: WALLS.deepViolet,
   },
   {
     id: 'claude-monet',
-    name: { en: 'Claude Monet', it: 'Claude Monet' },
+    name: { en: 'Claude Monet', es: 'Claude Monet' },
     bio: {
       en: 'Founder of Impressionism, painter of light and water. Demo room with public-domain works.',
-      it: "Fondatore dell'Impressionismo, pittore di luce e acqua. Sala demo con opere di dominio pubblico.",
+      es: "Fundador del impresionismo, pintor de la luz y el agua. Sala demo con obras de dominio público.",
     },
     color: '#a78bfa',
     wall: WALLS.deepTeal,
   },
   {
     id: 'vincent-van-gogh',
-    name: { en: 'Vincent van Gogh', it: 'Vincent van Gogh' },
+    name: { en: 'Vincent van Gogh', es: 'Vincent van Gogh' },
     bio: {
       en: 'Post-Impressionist of expressive color and movement. Demo room with public-domain works.',
-      it: 'Postimpressionista del colore espressivo e del movimento. Sala demo con opere di dominio pubblico.',
+      es: 'Postimpresionista del color expresivo y el movimiento. Sala demo con obras de dominio público.',
     },
     color: '#2ee6c8',
     wall: WALLS.charcoal,
   },
   {
     id: 'gustav-klimt',
-    name: { en: 'Gustav Klimt', it: 'Gustav Klimt' },
+    name: { en: 'Gustav Klimt', es: 'Gustav Klimt' },
     bio: {
       en: 'Vienna Secession painter of gold and ornament. Demo room with public-domain works.',
-      it: 'Pittore della Secessione viennese, tra oro e ornamento. Sala demo con opere di dominio pubblico.',
+      es: 'Pintor de la Secesión vienesa, entre el oro y el ornamento. Sala demo con obras de dominio público.',
     },
     color: '#a78bfa',
     wall: WALLS.deepViolet,

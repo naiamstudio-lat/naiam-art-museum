@@ -57,7 +57,7 @@ function sortByYear(artworks: readonly Artwork[]): Artwork[] {
 
 /** Order by date; undated works last; ties broken by Italian title for stability. */
 export function compareByYear(a: Artwork, b: Artwork): number {
-  return (yearOf(a) ?? Infinity) - (yearOf(b) ?? Infinity) || a.texts.it.title.localeCompare(b.texts.it.title, 'it');
+  return (yearOf(a) ?? Infinity) - (yearOf(b) ?? Infinity) || a.texts.es.title.localeCompare(b.texts.es.title, 'es');
 }
 
 /** Split into groups of at most `size`, as even as possible: 13 works at 6 become 5 + 4 + 4. */

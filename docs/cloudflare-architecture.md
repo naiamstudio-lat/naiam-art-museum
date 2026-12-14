@@ -52,6 +52,7 @@ Artists accept the link, set a password, and manage only their room.
 ## API
 
 ```
+GET    /api/locale               public: Cloudflare country + suggested language (es/en)
 GET    /api/catalog              public: artists + artworks (visitor)
 GET    /api/images/<key>         public: uploaded painting image
 GET    /api/health               public: liveness + storage backend
@@ -66,6 +67,8 @@ POST   /api/artworks             multipart: fields + image file or https URL
 PATCH  /api/artworks/:id         admin, or owning artist (image replace cleans up)
 DELETE /api/artworks/:id         admin, or owning artist (image deleted too)
 GET    /api/admin/storage        admin: image storage usage vs reference limit
+GET    /api/admin/settings       admin: global limits + per-artist overrides/counts
+PUT    /api/admin/settings       admin: set global limits
 GET    /api/admin/users          admin: users + pending invites
 POST   /api/admin/invites        admin: create one-time invite link
 PATCH  /api/admin/users/:id      admin: assign room / disable / enable
@@ -88,6 +91,63 @@ come from object metadata; older objects without metadata are measured
 directly. Daily KV operation quotas (free: 100k reads, 1k
 writes/deletes/lists per day) are **not** measured in the panel. At
 warning/critical on KV, the card tells the admin to enable R2.
+
+## Artist limits, price & purchase links
+
+- **Limits (admin-configurable, enforced server-side):** global defaults
+  in the `settings` table — **30 artworks per artist** and **8 MB per
+  image file** — editable in `/admin` → *Artist limits*. Per-artist
+  overrides (`artists.max_artworks` / `max_upload_mb`, NULL = global)
+  are edited in *Artists & rooms*, which shows each artist's count vs
+  limit. The upload cap is **20 MB** because Workers KV stores at most
+  25 MB per value. Enforcement: creating an artwork beyond the limit
+  and uploading/replacing an image beyond the size limit are rejected
+  with a clear English error. Demo/seed paintings already in a room
+  count toward the artwork limit. Artists see their own limits
+  read-only in their panel. Migration:
+  `db/migrations/2026-12-14-limits-and-price.sql`.
+- **Price + purchase link per artwork:** optional `price_amount` +
+  `price_currency` (USD, EUR, ETH, SOL, POL) and `purchase_url`
+  (https only, validated server-side; `javascript:`/`data:` rejected).
+  Artists set them on their own works, admin on any. The catalog API
+  exposes them; the museum artwork card shows the formatted price and
+  a **Buy on …** button with the marketplace favicon. Recognized by
+  domain: **OpenSea** (opensea.io), **Rarible** (rarible.com),
+  **Foundation** (foundation.app); other https links show their domain
+  with a best-effort favicon and graceful fallback
+  (`src/marketplace.ts`, shared by museum + admin, with live detection
+  preview in the form). Future in-app NFT minting is roadmap only:
+  see `docs/nft-roadmap.md` (6% artist + 1% Naiam resale royalties).
+
+## Languages (i18n ES/EN)
+
+Modular dictionaries in `src/i18n/locales/{en,es}.ts` with typed keys
+(`src/i18n/types.ts`); adding a language is one new file plus registry
+entries in `src/i18n/strings.ts` and `src/i18n/language.ts`. Visitor
+UI (navbar, help, directory, room signs, artwork card incl. price/Buy,
+tour, viewer) and the new admin strings (storage gauge, limits,
+price/buy, exhibition title) go through `t()`; older admin strings are
+still English-only. User content (names, bios, titles) is not
+translated. The navbar/admin header has a compact **ES | EN** selector;
+manual choice persists in localStorage and always wins. Otherwise
+`GET /api/locale` reads Cloudflare `request.cf.country`: Spanish-
+official countries (ES, MX, AR, CO, CL, PE, VE, EC, GT, CU, BO, DO,
+HN, PY, SV, NI, CR, PA, UY, GQ, PR) suggest Spanish, others English;
+then browser language, then English. Country is an approximation
+(VPN/travel), hence the manual override. The IP is never stored.
+
+## Central title panel
+
+Every artist room has a framed title panel standing in the center of
+the room, facing the entrance (like the "El despertar Ikira" preview):
+exhibition title large, artist name below; artist name alone (plus
+bio) when no exhibition title is set. `artists.exhibition_title` is
+optional, editable by the admin and by the artist for their own room
+in `/admin`, and exposed in the catalog. The panel is furniture, not
+an artwork: it does not count toward limits, has no price/buy, is not
+clickable and is not in the guided tour. Canvas texture (1536×1024)
+wraps long names and supports accents/ñ; it redraws on language
+change. Migration: `db/migrations/2026-12-14-exhibition-title.sql`.
 
 ## Front-end wiring
 

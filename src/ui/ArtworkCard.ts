@@ -5,6 +5,7 @@ import type { PlayerControls } from '../controls/PlayerControls';
 import { language, locale, onLanguageChange, type Language } from '../i18n/language';
 import { formatYear, t } from '../i18n/strings';
 import { HEADPHONES_ICON } from './icons';
+import { formatPrice, marketplaceOf } from '../marketplace';
 
 /** Quanto resta visibile la scheda, in millisecondi, dopo aver distolto lo sguardo: evita lampeggi tra un quadro e l'altro. */
 const HIDE_DELAY = 600;
@@ -134,8 +135,13 @@ export class ArtworkCard {
       <p class="card__meta">${escapeHtml(meta)}</p>
       ${location ? `<p class="card__location">${escapeHtml(location)}</p>` : ''}
       ${more}
+      ${saleBlock(artwork)}
       ${action}
       ${sourceLink(artwork.source)}`;
+    // Hide a marketplace favicon that fails to load; the button stays usable.
+    this.root.querySelectorAll<HTMLImageElement>('.card__buy-icon').forEach((icon) => {
+      icon.addEventListener('error', () => icon.remove(), { once: true });
+    });
   }
 }
 
@@ -143,6 +149,24 @@ export class ArtworkCard {
 function formatSize({ width, height }: Artwork): string {
   const cm = (meters: number) => (meters * 100).toLocaleString(locale(), { maximumFractionDigits: 1 });
   return `${cm(height)} × ${cm(width)} cm`;
+}
+
+/** Sale price and buy button, only when the artist set them in the admin panel. */
+function saleBlock(artwork: Artwork): string {
+  const price =
+    artwork.priceAmount === undefined
+      ? ''
+      : `<p class="card__price">${escapeHtml(formatPrice(artwork.priceAmount, artwork.priceCurrency ?? 'USD', locale()))}</p>`;
+  const market = marketplaceOf(artwork.purchaseUrl);
+  const buy =
+    market && artwork.purchaseUrl
+      ? `<a class="card__buy" href="${escapeHtml(artwork.purchaseUrl)}" target="_blank" rel="noopener noreferrer">
+           <img class="card__buy-icon" src="${escapeHtml(market.faviconUrl)}" alt="" width="18" height="18" />
+           <span>${escapeHtml(t().card.buyOn(market.name))}</span>
+         </a>`
+      : '';
+  if (!price && !buy) return '';
+  return `<div class="card__sale">${price}${buy}</div>`;
 }
 
 function sourceLink(source: string | undefined): string {

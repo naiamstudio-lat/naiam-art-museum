@@ -69,9 +69,20 @@ interface Env {
   IMAGES?: R2Bucket;
 }
 interface Context {
-  request: Request;
+  request: Request & { cf?: { country?: string } };
   env: Env;
 }
+
+/**
+ * Spanish-official countries: visitors from these get Spanish by
+ * default, everyone else English. Country comes from Cloudflare's
+ * request.cf (IP geolocation); it is an approximation (VPNs, travel),
+ * so the manual ES | EN selector always wins. The IP is never stored.
+ */
+const SPANISH_SPEAKING_COUNTRIES = new Set([
+  'ES', 'MX', 'AR', 'CO', 'CL', 'PE', 'VE', 'EC', 'GT', 'CU', 'BO', 'DO',
+  'HN', 'PY', 'SV', 'NI', 'CR', 'PA', 'UY', 'GQ', 'PR',
+]);
 
 type Role = 'admin' | 'artist';
 interface User {
@@ -85,7 +96,13 @@ interface User {
 const SESSION_COOKIE = 'naiam_museum_session';
 const SESSION_DAYS = 30;
 const INVITE_DAYS = 14;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+// Upload limits are admin-configurable (settings table + per-artist
+// overrides); these are the fallbacks and the hard cap. The cap stays
+// under the Workers KV 25 MB per-value limit.
+const DEFAULT_MAX_ARTWORKS_PER_ARTIST = 30;
+const DEFAULT_MAX_UPLOAD_MB = 8;
+const MAX_UPLOAD_MB_CAP = 20;
+const PRICE_CURRENCIES = new Set(['USD', 'EUR', 'ETH', 'SOL', 'POL']);
 // Cloudflare Workers caps WebCrypto PBKDF2 at 100,000 iterations.
 const PBKDF2_ITERATIONS = 100_000;
 const IMAGE_TYPES: Record<string, string> = {
@@ -231,6 +248,110 @@ async function loginRateLimited(env: Env, email: string, ip: string): Promise<bo
   return (row?.n ?? 0) >= 10;
 }
 
+// ---------------------------------------------------------------- limits
+
+interface GlobalLimits {
+  maxArtworksPerArtist: number;
+  maxUploadMb: number;
+}
+
+async function globalLimits(env: Env): Promise<GlobalLimits> {
+  const limits: GlobalLimits = {
+    maxArtworksPerArtist: DEFAULT_MAX_ARTWORKS_PER_ARTIST,
+    maxUploadMb: DEFAULT_MAX_UPLOAD_MB,
+  };
+  try {
+    const rows = await env.DB.prepare(
+      "SELECT key, value FROM settings WHERE key IN ('max_artworks_per_artist', 'max_upload_mb')",
+    ).all<{ key: string; value: string }>();
+    for (const row of rows.results) {
+      const value = Number(row.value);
+      if (!Number.isFinite(value) || value <= 0) continue;
+      if (row.key === 'max_artworks_per_artist') limits.maxArtworksPerArtist = Math.floor(value);
+      if (row.key === 'max_upload_mb') limits.maxUploadMb = Math.min(value, MAX_UPLOAD_MB_CAP);
+    }
+  } catch {
+    // Settings table not migrated yet: fall back to the defaults.
+  }
+  return limits;
+}
+
+interface ArtistLimits extends GlobalLimits {
+  artworkCount: number;
+}
+
+/** Effective limits for one artist: per-artist override wins over the global default. */
+async function artistLimits(env: Env, artistId: string): Promise<ArtistLimits> {
+  const global = await globalLimits(env);
+  const row = await env.DB.prepare(
+    `SELECT a.max_artworks, a.max_upload_mb,
+            (SELECT COUNT(*) FROM artworks w WHERE w.artist_id = a.id) AS artwork_count
+       FROM artists a WHERE a.id = ?`,
+  )
+    .bind(artistId)
+    .first<{ max_artworks: number | null; max_upload_mb: number | null; artwork_count: number }>()
+    .catch(() => null);
+  return {
+    maxArtworksPerArtist: row?.max_artworks ?? global.maxArtworksPerArtist,
+    maxUploadMb: Math.min(row?.max_upload_mb ?? global.maxUploadMb, MAX_UPLOAD_MB_CAP),
+    artworkCount: row?.artwork_count ?? 0,
+  };
+}
+
+function parseLimitOverride(value: unknown, kind: 'artworks' | 'mb'): number | null | undefined {
+  // undefined = invalid input, null = clear the override (use global).
+  if (value === null || value === '') return null;
+  const n = typeof value === 'string' ? Number(value) : (value as number);
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return undefined;
+  if (kind === 'artworks') return Number.isInteger(n) && n <= 500 ? n : undefined;
+  return n <= MAX_UPLOAD_MB_CAP ? n : undefined;
+}
+
+/** Optional sale price + purchase link from an artwork form. */
+function parsePriceAndLink(
+  form: FormData,
+  existing?: { price_amount?: number | null; price_currency?: string | null; purchase_url?: string | null },
+): { priceAmount: number | null; priceCurrency: string | null; purchaseUrl: string | null } | { error: string } {
+  let priceAmount = existing?.price_amount ?? null;
+  let priceCurrency = existing?.price_currency ?? null;
+  let purchaseUrl = existing?.purchase_url ?? null;
+
+  if (form.has('priceAmount')) {
+    const raw = cleanText(form.get('priceAmount'), 40);
+    if (!raw) {
+      priceAmount = null;
+      priceCurrency = null;
+    } else {
+      const amount = Number(raw.replace(',', '.'));
+      if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000_000_000) {
+        return { error: 'price must be a number of 0 or more' };
+      }
+      const currency = cleanText(form.get('priceCurrency'), 10).toUpperCase() || 'USD';
+      if (!PRICE_CURRENCIES.has(currency)) return { error: 'currency must be one of USD, EUR, ETH, SOL, POL' };
+      priceAmount = amount;
+      priceCurrency = currency;
+    }
+  }
+  if (form.has('purchaseUrl')) {
+    const raw = cleanText(form.get('purchaseUrl'), 1000);
+    if (!raw) {
+      purchaseUrl = null;
+    } else {
+      let url: URL;
+      try {
+        url = new URL(raw);
+      } catch {
+        return { error: 'purchase link must be a valid https URL' };
+      }
+      if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.includes('.')) {
+        return { error: 'purchase link must be a valid https URL' };
+      }
+      purchaseUrl = url.toString();
+    }
+  }
+  return { priceAmount, priceCurrency, purchaseUrl };
+}
+
 // ---------------------------------------------------------------- storage
 
 async function storeImage(env: Env, key: string, bytes: ArrayBuffer, contentType: string): Promise<void> {
@@ -346,6 +467,7 @@ function sniffImageType(bytes: Uint8Array): string | null {
 
 interface ArtistRow {
   id: string; name: string; bio: string; color: string; wall: string; sort_order: number;
+  max_artworks?: number | null; max_upload_mb?: number | null; exhibition_title?: string | null;
 }
 interface ArtworkRow {
   id: string; artist_id: string; title: string; title_en: string | null;
@@ -354,6 +476,7 @@ interface ArtworkRow {
   description: string | null; description_en: string | null;
   width: number; height: number; image_key: string | null; image_url: string | null;
   thumb_url: string | null; source_url: string | null; movement: string | null;
+  price_amount?: number | null; price_currency?: string | null; purchase_url?: string | null;
   tour_json: string | null; sort_order: number;
 }
 
@@ -382,18 +505,29 @@ function artworkToCatalog(row: ArtworkRow): Record<string, unknown> {
     thumb: row.thumb_url ?? undefined,
     source: row.source_url ?? undefined,
     movement: row.movement ?? undefined,
+    priceAmount: row.price_amount ?? undefined,
+    priceCurrency: row.price_currency ?? undefined,
+    purchaseUrl: row.purchase_url ?? undefined,
     tour,
   };
 }
 
 async function catalog(env: Env): Promise<Response> {
   const artists = await env.DB.prepare(
-    'SELECT id, name, bio, color, wall, sort_order FROM artists ORDER BY sort_order, name',
+    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title FROM artists ORDER BY sort_order, name',
   ).all<ArtistRow>();
+  const global = await globalLimits(env);
   const artworks = await env.DB.prepare('SELECT * FROM artworks ORDER BY sort_order, title').all<ArtworkRow>();
   return json(
     {
-      artists: artists.results.map((a) => ({ id: a.id, name: a.name, bio: a.bio, color: a.color, wall: a.wall })),
+      artists: artists.results.map((a) => ({
+        id: a.id, name: a.name, bio: a.bio, color: a.color, wall: a.wall,
+        // Effective limits (override or global) so the artist panel can
+        // show them read-only; enforcement is server-side regardless.
+        maxArtworks: a.max_artworks ?? global.maxArtworksPerArtist,
+        maxUploadMb: Math.min(a.max_upload_mb ?? global.maxUploadMb, MAX_UPLOAD_MB_CAP),
+        exhibitionTitle: a.exhibition_title ?? undefined,
+      })),
       artworks: artworks.results.map(artworkToCatalog),
     },
     200,
@@ -411,6 +545,13 @@ export async function onRequest(context: Context): Promise<Response> {
 
   try {
     // ---- public ------------------------------------------------------
+    if (method === 'GET' && path === '/api/locale') {
+      const country = (request.cf?.country ?? '').toUpperCase() || null;
+      return json({
+        country,
+        suggestedLocale: country && SPANISH_SPEAKING_COUNTRIES.has(country) ? 'es' : 'en',
+      });
+    }
     if (method === 'GET' && path === '/api/catalog') return catalog(env);
     if (method === 'GET' && path === '/api/health') {
       const row = await env.DB.prepare('SELECT COUNT(*) AS artists FROM artists').first<{ artists: number }>();
@@ -517,7 +658,14 @@ export async function onRequest(context: Context): Promise<Response> {
     const user = await currentUser(request, env);
     if (method === 'GET' && path === '/api/me') {
       if (!user) return fail(401, 'not signed in');
-      return json({ user: { id: user.id, email: user.email, name: user.name, role: user.role, artistId: user.artist_id } });
+      const limits =
+        user.role === 'artist' && user.artist_id
+          ? await artistLimits(env, user.artist_id)
+          : { ...(await globalLimits(env)), artworkCount: 0 };
+      return json({
+        user: { id: user.id, email: user.email, name: user.name, role: user.role, artistId: user.artist_id },
+        limits,
+      });
     }
     if (!user) return fail(401, 'not signed in');
     if (method !== 'GET' && !csrfOk(request)) return fail(403, 'csrf check failed');
@@ -533,9 +681,14 @@ export async function onRequest(context: Context): Promise<Response> {
       const id = slugify(cleanText(body.id, 80) || name) || crypto.randomUUID();
       const existing = await env.DB.prepare('SELECT id FROM artists WHERE id = ?').bind(id).first();
       if (existing) return fail(409, 'an artist room with this id already exists');
+      const exhibitionTitle = cleanText(body.exhibitionTitle, 160) || null;
+      const maxArtworks = body.maxArtworks === undefined ? null : parseLimitOverride(body.maxArtworks, 'artworks');
+      const maxUploadMb = body.maxUploadMb === undefined ? null : parseLimitOverride(body.maxUploadMb, 'mb');
+      if (maxArtworks === undefined) return fail(400, 'max artworks must be a whole number between 1 and 500, or empty for the global default');
+      if (maxUploadMb === undefined) return fail(400, `max upload size must be between 0 and ${MAX_UPLOAD_MB_CAP} MB, or empty for the global default`);
       const order = await env.DB.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM artists').first<{ next: number }>();
       await env.DB.prepare(
-        'INSERT INTO artists (id, name, bio, color, wall, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO artists (id, name, bio, color, wall, sort_order, created_at, max_artworks, max_upload_mb, exhibition_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
         .bind(
           id,
@@ -545,6 +698,9 @@ export async function onRequest(context: Context): Promise<Response> {
           /^#[0-9a-f]{6}$/i.test(cleanText(body.wall, 7)) ? cleanText(body.wall, 7) : '#26262f',
           order?.next ?? 0,
           nowIso(),
+          maxArtworks,
+          maxUploadMb,
+          exhibitionTitle,
         )
         .run();
       return json({ artist: { id, name } }, 201);
@@ -559,11 +715,35 @@ export async function onRequest(context: Context): Promise<Response> {
       const bio = body.bio === undefined ? null : cleanText(body.bio, 1000);
       const color = typeof body.color === 'string' && /^#[0-9a-f]{6}$/i.test(body.color) ? body.color : null;
       const wall = isAdmin && typeof body.wall === 'string' && /^#[0-9a-f]{6}$/i.test(body.wall) ? body.wall : null;
+      if (!isAdmin && (body.maxArtworks !== undefined || body.maxUploadMb !== undefined)) {
+        return fail(403, 'only the admin can change artist limits');
+      }
+      const maxArtworks = body.maxArtworks === undefined ? undefined : parseLimitOverride(body.maxArtworks, 'artworks');
+      const maxUploadMb = body.maxUploadMb === undefined ? undefined : parseLimitOverride(body.maxUploadMb, 'mb');
+      if (maxArtworks === undefined && body.maxArtworks !== undefined) {
+        return fail(400, 'max artworks must be a whole number between 1 and 500, or empty for the global default');
+      }
+      if (maxUploadMb === undefined && body.maxUploadMb !== undefined) {
+        return fail(400, `max upload size must be between 0 and ${MAX_UPLOAD_MB_CAP} MB, or empty for the global default`);
+      }
+      const exhibitionTitle =
+        body.exhibitionTitle === undefined ? undefined : cleanText(body.exhibitionTitle, 160) || null;
+      const current = await env.DB.prepare('SELECT max_artworks, max_upload_mb, exhibition_title FROM artists WHERE id = ?')
+        .bind(artistId)
+        .first<{ max_artworks: number | null; max_upload_mb: number | null; exhibition_title: string | null }>();
+      if (!current) return fail(404, 'artist room not found');
       const result = await env.DB.prepare(
         `UPDATE artists SET name = COALESCE(?, name), bio = COALESCE(?, bio),
-                color = COALESCE(?, color), wall = COALESCE(?, wall) WHERE id = ?`,
+                color = COALESCE(?, color), wall = COALESCE(?, wall),
+                max_artworks = ?, max_upload_mb = ?, exhibition_title = ? WHERE id = ?`,
       )
-        .bind(name, bio, color, wall, artistId)
+        .bind(
+          name, bio, color, wall,
+          body.maxArtworks === undefined ? current.max_artworks : maxArtworks,
+          body.maxUploadMb === undefined ? current.max_upload_mb : maxUploadMb,
+          exhibitionTitle === undefined ? current.exhibition_title : exhibitionTitle,
+          artistId,
+        )
         .run() as { meta?: { changes?: number } };
       if (!result.meta?.changes) return fail(404, 'artist room not found');
       return json({ ok: true });
@@ -596,12 +776,18 @@ export async function onRequest(context: Context): Promise<Response> {
       const width = positiveNumber(form.get('width'), 20);
       const height = positiveNumber(form.get('height'), 20);
       if (!title || !width || !height) return fail(400, 'title and positive width/height in meters required');
+      const limits = await artistLimits(env, artistId);
+      if (limits.artworkCount >= limits.maxArtworksPerArtist) {
+        return fail(403, `Artwork limit reached for this artist (${limits.maxArtworksPerArtist}). Ask the admin to raise the limit or remove a painting first.`);
+      }
+      const sale = parsePriceAndLink(form);
+      if ('error' in sale) return fail(400, sale.error);
 
       let imageKey: string | null = null;
       let imageUrl: string | null = null;
       const file = form.get('image');
       if (file instanceof File && file.size > 0) {
-        const uploaded = await readUploadedImage(file);
+        const uploaded = await readUploadedImage(file, limits.maxUploadMb);
         if ('error' in uploaded) return fail(400, uploaded.error);
         imageKey = `artworks/${artistId}/${crypto.randomUUID()}.${IMAGE_TYPES[uploaded.contentType]}`;
         await storeImage(env, imageKey, uploaded.bytes, uploaded.contentType);
@@ -618,8 +804,9 @@ export async function onRequest(context: Context): Promise<Response> {
         .first<{ next: number }>();
       await env.DB.prepare(
         `INSERT INTO artworks (id, artist_id, title, title_en, author, year, location, description,
-                               width, height, image_key, image_url, source_url, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                               width, height, image_key, image_url, source_url, sort_order, created_at, updated_at,
+                               price_amount, price_currency, purchase_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
         .bind(
           id, artistId, title, title,
@@ -630,6 +817,7 @@ export async function onRequest(context: Context): Promise<Response> {
           width, height, imageKey, imageUrl,
           cleanText(form.get('source'), 1000) || null,
           order?.next ?? 0, nowIso(), nowIso(),
+          sale.priceAmount, sale.priceCurrency, sale.purchaseUrl,
         )
         .run();
       return json({ artwork: { id, artistId, title, image: imageKey ? `/api/images/${imageKey}` : imageUrl } }, 201);
@@ -650,6 +838,8 @@ export async function onRequest(context: Context): Promise<Response> {
       }
       const form = await request.formData().catch(() => null);
       if (!form) return fail(400, 'multipart form required');
+      const sale = parsePriceAndLink(form, existing);
+      if ('error' in sale) return fail(400, sale.error);
       const title = cleanText(form.get('title'), 200) || existing.title;
       const width = positiveNumber(form.get('width'), 20) ?? existing.width;
       const height = positiveNumber(form.get('height'), 20) ?? existing.height;
@@ -657,7 +847,8 @@ export async function onRequest(context: Context): Promise<Response> {
       let imageUrl = existing.image_url;
       const file = form.get('image');
       if (file instanceof File && file.size > 0) {
-        const uploaded = await readUploadedImage(file);
+        const limits = await artistLimits(env, existing.artist_id);
+        const uploaded = await readUploadedImage(file, limits.maxUploadMb);
         if ('error' in uploaded) return fail(400, uploaded.error);
         const newKey = `artworks/${existing.artist_id}/${crypto.randomUUID()}.${IMAGE_TYPES[uploaded.contentType]}`;
         await storeImage(env, newKey, uploaded.bytes, uploaded.contentType);
@@ -673,7 +864,8 @@ export async function onRequest(context: Context): Promise<Response> {
       }
       await env.DB.prepare(
         `UPDATE artworks SET title = ?, title_en = ?, author = ?, year = ?, location = ?, description = ?,
-                width = ?, height = ?, image_key = ?, image_url = ?, source_url = ?, updated_at = ?
+                width = ?, height = ?, image_key = ?, image_url = ?, source_url = ?, updated_at = ?,
+                price_amount = ?, price_currency = ?, purchase_url = ?
           WHERE id = ?`,
       )
         .bind(
@@ -684,7 +876,7 @@ export async function onRequest(context: Context): Promise<Response> {
           cleanText(form.get('description'), 2000) || existing.description,
           width, height, imageKey, imageUrl,
           cleanText(form.get('source'), 1000) || existing.source_url,
-          nowIso(), artworkId,
+          nowIso(), sale.priceAmount, sale.priceCurrency, sale.purchaseUrl, artworkId,
         )
         .run();
       return json({ ok: true, artwork: { id: artworkId, image: imageKey ? `/api/images/${imageKey}` : imageUrl } });
@@ -694,6 +886,45 @@ export async function onRequest(context: Context): Promise<Response> {
     if (method === 'GET' && path === '/api/admin/storage') {
       if (!isAdmin) return fail(403, 'admin only');
       return storageUsage(env);
+    }
+    if (method === 'GET' && path === '/api/admin/settings') {
+      if (!isAdmin) return fail(403, 'admin only');
+      const global = await globalLimits(env);
+      const rows = await env.DB.prepare(
+        `SELECT a.id, a.name, a.max_artworks, a.max_upload_mb,
+                (SELECT COUNT(*) FROM artworks w WHERE w.artist_id = a.id) AS artwork_count
+           FROM artists a ORDER BY a.sort_order, a.name`,
+      ).all<{ id: string; name: string; max_artworks: number | null; max_upload_mb: number | null; artwork_count: number }>();
+      return json({
+        global,
+        maxUploadMbCap: MAX_UPLOAD_MB_CAP,
+        artists: rows.results.map((row) => ({
+          id: row.id,
+          name: row.name,
+          artworkCount: row.artwork_count,
+          maxArtworksOverride: row.max_artworks,
+          maxUploadMbOverride: row.max_upload_mb,
+          effectiveMaxArtworks: row.max_artworks ?? global.maxArtworksPerArtist,
+          effectiveMaxUploadMb: Math.min(row.max_upload_mb ?? global.maxUploadMb, MAX_UPLOAD_MB_CAP),
+        })),
+      });
+    }
+    if (method === 'PUT' && path === '/api/admin/settings') {
+      if (!isAdmin) return fail(403, 'admin only');
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const maxArtworks = parseLimitOverride(body.maxArtworksPerArtist, 'artworks');
+      const maxUploadMb = parseLimitOverride(body.maxUploadMb, 'mb');
+      if (!maxArtworks) return fail(400, 'max artworks per artist must be a whole number between 1 and 500');
+      if (!maxUploadMb) return fail(400, `max upload size must be between 0 and ${MAX_UPLOAD_MB_CAP} MB (Workers KV stores at most 25 MB per image)`);
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO settings (key, value, updated_at) VALUES ('max_artworks_per_artist', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        ).bind(String(maxArtworks), nowIso()),
+        env.DB.prepare(
+          "INSERT INTO settings (key, value, updated_at) VALUES ('max_upload_mb', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        ).bind(String(maxUploadMb), nowIso()),
+      ]);
+      return json({ ok: true, global: { maxArtworksPerArtist: maxArtworks, maxUploadMb } });
     }
     if (method === 'GET' && path === '/api/admin/users') {
       if (!isAdmin) return fail(403, 'admin only');
@@ -769,8 +1000,12 @@ export async function onRequest(context: Context): Promise<Response> {
 
 async function readUploadedImage(
   file: File,
+  maxUploadMb: number,
 ): Promise<{ bytes: ArrayBuffer; contentType: string } | { error: string }> {
-  if (file.size > MAX_IMAGE_BYTES) return { error: `image is too large (max ${MAX_IMAGE_BYTES / 1024 / 1024} MB)` };
+  const maxBytes = Math.floor(Math.min(maxUploadMb, MAX_UPLOAD_MB_CAP) * 1024 * 1024);
+  if (file.size > maxBytes) {
+    return { error: `Image file is too large: ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit for this artist is ${maxUploadMb} MB per artwork.` };
+  }
   const bytes = await file.arrayBuffer();
   const sniffed = sniffImageType(new Uint8Array(bytes.slice(0, 16)));
   if (!sniffed || !IMAGE_TYPES[sniffed]) {
