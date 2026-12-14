@@ -1,0 +1,24 @@
+{
+  "name": "naiam-art-museum",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Naiam Art Museum: immersive 3D virtual museum, one room per artist, by Naiam Studio. Built on OpenMuseum (MIT).",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@fontsource/cormorant-garamond": "^5.3.0",
+    "@fontsource/source-sans-3": "^5.3.1",
+    "gsap": "^3.15.0",
+    "three": "^0.186.1"
+  },
+  "devDependencies": {
+    "@types/three": "^0.186.0",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.4"
+  }
+}

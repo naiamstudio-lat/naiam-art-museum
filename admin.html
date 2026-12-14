@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="./naiam-logo.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>Artist Admin (Demo) — Naiam Art Museum</title>
+    <meta name="theme-color" content="#07070b" />
+    <style>
+      :root { color-scheme: dark; --bg:#07070b; --panel:#10101a; --panel2:#171724; --line:rgb(167 139 250/.35); --ink:#ececf4; --muted:#a7a7bd; --mint:#2ee6c8; --violet:#a78bfa; }
+      * { box-sizing: border-box; }
+      body { margin:0; background:var(--bg); color:var(--ink); font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; line-height:1.5; }
+      header { display:flex; align-items:center; gap:.8rem; flex-wrap:wrap; padding:.8rem 1.1rem; border-bottom:1px solid var(--line); }
+      header img { height:2.1rem; border-radius:6px; }
+      header h1 { font-size:1.15rem; margin:0; }
+      header nav { margin-left:auto; display:flex; gap:.5rem; flex-wrap:wrap; }
+      main { max-width:72rem; margin:0 auto; padding:1.2rem 1.1rem 3rem; display:grid; gap:1.2rem; }
+      .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:1.2rem 1.3rem; }
+      .card h2 { margin:.1rem 0 .8rem; font-size:1.25rem; }
+      .banner { border-color:rgb(46 230 200/.5); color:#d8fff6; }
+      .muted { color:var(--muted); } .small { font-size:.88rem; }
+      label { display:grid; gap:.3rem; font-size:.92rem; font-weight:600; }
+      input, select, textarea { background:var(--panel2); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:.6rem .75rem; font:inherit; width:100%; }
+      .grid { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(13rem,1fr)); }
+      button, .button { border:1px solid var(--line); background:var(--panel2); color:var(--ink); border-radius:999px; padding:.5rem 1rem; font:inherit; font-weight:600; cursor:pointer; text-decoration:none; display:inline-block; }
+      button:hover, .button:hover { border-color:var(--mint); color:var(--mint); }
+      button.primary { background:var(--mint); border-color:var(--mint); color:#04241d; }
+      button.primary:hover { color:#04241d; filter:brightness(1.08); }
+      button.danger:hover { border-color:#fb7185; color:#fb7185; }
+      .row { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; }
+      .works { display:grid; gap:.8rem; grid-template-columns:repeat(auto-fill,minmax(11rem,1fr)); }
+      .work { background:var(--panel2); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+      .work img { width:100%; height:8.5rem; object-fit:cover; display:block; background:#000; }
+      .work div { padding:.65rem .8rem; display:grid; gap:.35rem; }
+      .work strong { font-size:.95rem; } .work span { color:var(--muted); font-size:.85rem; }
+      [hidden] { display:none !important; }
+      a { color:var(--mint); }
+    </style>
+  </head>
+  <body>
+    <div id="admin-app"></div>
+    <script type="module" src="/src/admin/main.ts"></script>
+  </body>
+</html>
