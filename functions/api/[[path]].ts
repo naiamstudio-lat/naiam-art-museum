@@ -475,6 +475,7 @@ export async function onRequest(context: Context): Promise<Response> {
       await env.DB.batch([
         env.DB.prepare('DELETE FROM artworks WHERE artist_id = ?').bind(artistId),
         env.DB.prepare('UPDATE users SET artist_id = NULL WHERE artist_id = ?').bind(artistId),
+        env.DB.prepare('DELETE FROM invites WHERE artist_id = ?').bind(artistId),
         env.DB.prepare('DELETE FROM artists WHERE id = ?').bind(artistId),
       ]);
       return json({ ok: true });
