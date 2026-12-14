@@ -376,28 +376,44 @@ async function storeImage(env: Env, key: string, bytes: ArrayBuffer, contentType
 const KV_REFERENCE_LIMIT_BYTES = 1_000_000_000;
 const R2_REFERENCE_LIMIT_BYTES = 10_000_000_000;
 
-async function kvUsage(env: Env): Promise<{ count: number; bytes: number }> {
+async function kvUsage(env: Env, knownKeys: readonly string[] = []): Promise<{ count: number; bytes: number }> {
   if (!env.IMAGES_KV) return { count: 0, bytes: 0 };
-  let count = 0;
   let bytes = 0;
   let cursor: string | undefined;
+  const seen = new Set<string>();
   const missingSize: string[] = [];
   do {
     const page = await env.IMAGES_KV.list({ prefix: 'artworks/', cursor, limit: 1000 });
     for (const key of page.keys) {
-      count++;
+      seen.add(key.name);
       const size = Number(key.metadata?.size);
       if (Number.isFinite(size) && size > 0) bytes += size;
       else missingSize.push(key.name);
     }
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
+  // KV list is eventually consistent and can lag a fresh upload by up to
+  // a minute; D1 knows every referenced image key, so measure any the
+  // list has not caught up with yet. Orphaned objects still show via list.
+  for (const key of knownKeys) {
+    if (!seen.has(key)) {
+      seen.add(key);
+      missingSize.push(key);
+    }
+  }
+  const count = seen.size;
   // Objects uploaded before sizes were recorded in metadata: measure
   // them directly, in small batches. At the current scale this is a
   // handful of images; new uploads always carry metadata.
   for (let i = 0; i < missingSize.length; i += 20) {
-    const batch = await Promise.all(missingSize.slice(i, i + 20).map((key) => env.IMAGES_KV!.get(key, 'arrayBuffer')));
-    for (const value of batch) if (value) bytes += value.byteLength;
+    const batch = await Promise.all(
+      missingSize.slice(i, i + 20).map((key) => env.IMAGES_KV!.getWithMetadata(key, 'arrayBuffer')),
+    );
+    for (const { value, metadata } of batch) {
+      const size = Number(metadata?.size);
+      if (Number.isFinite(size) && size > 0) bytes += size;
+      else if (value) bytes += value.byteLength;
+    }
   }
   return { count, bytes };
 }
@@ -422,7 +438,11 @@ async function storageUsage(env: Env): Promise<Response> {
   const backend = env.IMAGES ? 'r2' : env.IMAGES_KV ? 'kv' : 'none';
   // Count both stores when both are bound: after an R2 migration the
   // older KV objects still occupy KV until they are cleaned up.
-  const [kv, r2] = await Promise.all([kvUsage(env), r2Usage(env)]);
+  const known = await env.DB.prepare(
+    'SELECT image_key FROM artworks WHERE image_key IS NOT NULL',
+  ).all<{ image_key: string }>();
+  const knownKeys = known.results.map((row) => row.image_key);
+  const [kv, r2] = await Promise.all([kvUsage(env, backend === 'kv' ? knownKeys : []), r2Usage(env)]);
   const count = kv.count + r2.count;
   const bytes = kv.bytes + r2.bytes;
   const limitBytes = backend === 'r2' ? R2_REFERENCE_LIMIT_BYTES : KV_REFERENCE_LIMIT_BYTES;
