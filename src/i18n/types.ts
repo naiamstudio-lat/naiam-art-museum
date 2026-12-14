@@ -59,6 +59,7 @@ export interface Strings {
     close: string;
     tapForDetails: string;
     clickForDetails: string;
+    about: string;
   };
   aim: { tourNear: string; tourFar: string; viewNear: string };
   hint: { title: string; help: string };
@@ -130,6 +131,18 @@ export interface Strings {
     exhibitionTitleLabel: string;
     exhibitionTitleHelp: string;
     saveExhibitionTitle: string;
+    techniqueLabel: string;
+    techniquePlaceholder: string;
+    dateLabel: string;
+    datePlaceholder: string;
+    descriptionLabel: string;
+    roomPublished: string;
+    roomHidden: string;
+    publishRoom: string;
+    hideRoom: string;
+    roomHiddenNote: string;
+    newRoomHiddenNote: string;
+    roomStatusSaved: (name: string, published: boolean) => string;
   };
 }
 

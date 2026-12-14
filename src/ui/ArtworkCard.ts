@@ -133,16 +133,13 @@ export class ArtworkCard {
   }
 
   private render(artwork: Artwork): void {
-    const { title, author, location, description } = textsOf(artwork);
+    const { title, author, location, description, technique } = textsOf(artwork);
     const text = t().card;
-    const meta = [artwork.year === undefined ? '' : formatYear(artwork.year), formatSize(artwork)].filter(Boolean).join(' · ');
+    const date = artwork.year === undefined ? '' : formatYear(artwork.year);
     const stops = artwork.tour?.length ?? 0;
-    // Su PC Invio fa come il pulsante: serve mentre il puntatore è bloccato e il pulsante non si può cliccare.
     const shortcut = this.touch ? '' : `<kbd>${text.enterKey}</kbd>`;
     let action = '';
     if (stops) {
-      // L'audioguida ha un pulsante grande, con le cuffie come quello sulla parete: il quadro, cliccato, si apre a
-      // tutto schermo senza voce.
       action = `
         <button type="button" class="card__audio" data-action="tour">
           <span class="card__audio-icon">${HEADPHONES_ICON}</span>
@@ -156,26 +153,38 @@ export class ArtworkCard {
       action = `<button type="button" class="card__button card__button--view" data-action="view"><span>${text.view}</span>${shortcut}</button>`;
     }
 
-    const more = description
-      ? `<p class="card__description">${escapeHtml(description)}</p>
-         <button type="button" class="card__more" aria-expanded="false">${text.more}</button>`
+    // Catalogue/placard layout (Ethan's reference): serif title at the
+    // top, italic technique, the artwork image centered, then the
+    // meaning/description, with date, dimensions, price and the buy
+    // link inside the same cream paper card.
+    const subtitle = [technique, date].filter(Boolean).join(' · ');
+    const facts = [author, formatSize(artwork), location].filter(Boolean).join(' · ');
+    const image = artwork.image
+      ? `<figure class="card__figure"><img class="card__image" src="${escapeHtml(artwork.image)}" alt="${escapeHtml(title)}" loading="lazy" /></figure>`
+      : '';
+    const about = description
+      ? `<h3 class="card__about">${escapeHtml(text.about)}</h3>
+         <p class="card__description">${escapeHtml(description)}</p>`
       : '';
 
     this.root.classList.remove('card--expanded');
     this.root.innerHTML = `
       <button type="button" class="card__close" data-action="close" aria-label="${escapeHtml(text.close)}" title="${escapeHtml(text.close)}">✕</button>
-      ${author ? `<p class="card__author">${escapeHtml(author)}</p>` : ''}
       <h2 class="card__title">${escapeHtml(title)}</h2>
-      <p class="card__meta">${escapeHtml(meta)}</p>
-      ${location ? `<p class="card__location">${escapeHtml(location)}</p>` : ''}
-      ${more}
+      ${subtitle ? `<p class="card__technique">${escapeHtml(subtitle)}</p>` : ''}
+      ${image}
+      ${facts ? `<p class="card__facts">${escapeHtml(facts)}</p>` : ''}
+      ${about}
       ${saleBlock(artwork)}
       ${action}
       ${sourceLink(artwork.source)}`;
+    this.root.scrollTop = 0;
     // Hide a marketplace favicon that fails to load; the button stays usable.
     this.root.querySelectorAll<HTMLImageElement>('.card__buy-icon').forEach((icon) => {
       icon.addEventListener('error', () => icon.remove(), { once: true });
     });
+    const cardImage = this.root.querySelector<HTMLImageElement>('.card__image');
+    cardImage?.addEventListener('error', () => cardImage.closest('.card__figure')?.remove(), { once: true });
   }
 }
 

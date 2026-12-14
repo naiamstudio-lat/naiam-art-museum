@@ -513,10 +513,12 @@ function sniffImageType(bytes: Uint8Array): string | null {
 interface ArtistRow {
   id: string; name: string; bio: string; color: string; wall: string; sort_order: number;
   max_artworks?: number | null; max_upload_mb?: number | null; exhibition_title?: string | null;
+  is_published?: number | null;
 }
 interface ArtworkRow {
   id: string; artist_id: string; title: string; title_en: string | null;
   author: string | null; author_en: string | null; year: string | null;
+  technique?: string | null; technique_en?: string | null;
   location: string | null; location_en: string | null;
   description: string | null; description_en: string | null;
   width: number; height: number; image_key: string | null; image_url: string | null;
@@ -540,6 +542,8 @@ function artworkToCatalog(row: ArtworkRow): Record<string, unknown> {
     author: row.author ?? undefined,
     authorEn: row.author_en ?? undefined,
     year: row.year ?? undefined,
+    technique: row.technique ?? undefined,
+    techniqueEn: row.technique_en ?? undefined,
     location: row.location ?? undefined,
     locationEn: row.location_en ?? undefined,
     description: row.description ?? undefined,
@@ -557,26 +561,36 @@ function artworkToCatalog(row: ArtworkRow): Record<string, unknown> {
   };
 }
 
-async function catalog(env: Env): Promise<Response> {
+async function catalog(env: Env, viewer: User | null): Promise<Response> {
   const artists = await env.DB.prepare(
-    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title FROM artists ORDER BY sort_order, name',
+    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published FROM artists ORDER BY sort_order, name',
   ).all<ArtistRow>();
   const global = await globalLimits(env);
   const artworks = await env.DB.prepare('SELECT * FROM artworks ORDER BY sort_order, title').all<ArtworkRow>();
+  // Publication gate: visitors only see published rooms. The admin sees
+  // every room (to curate/publish); an artist additionally sees their
+  // own room while it is still hidden, never another artist's hidden room.
+  const visibleRoom = (a: ArtistRow): boolean =>
+    a.is_published === 1 || viewer?.role === 'admin' || (viewer !== null && viewer.artist_id === a.id);
+  const visibleArtists = artists.results.filter(visibleRoom);
+  const visibleIds = new Set(visibleArtists.map((a) => a.id));
   return json(
     {
-      artists: artists.results.map((a) => ({
+      artists: visibleArtists.map((a) => ({
         id: a.id, name: a.name, bio: a.bio, color: a.color, wall: a.wall,
         // Effective limits (override or global) so the artist panel can
         // show them read-only; enforcement is server-side regardless.
         maxArtworks: a.max_artworks ?? global.maxArtworksPerArtist,
         maxUploadMb: Math.min(a.max_upload_mb ?? global.maxUploadMb, MAX_UPLOAD_MB_CAP),
         exhibitionTitle: a.exhibition_title ?? undefined,
+        isPublished: a.is_published === 1,
       })),
-      artworks: artworks.results.map(artworkToCatalog),
+      artworks: artworks.results.filter((w) => visibleIds.has(w.artist_id)).map(artworkToCatalog),
     },
     200,
-    { 'cache-control': 'public, max-age=60' },
+    viewer
+      ? { 'cache-control': 'private, no-store', vary: 'Cookie' }
+      : { 'cache-control': 'public, max-age=60', vary: 'Cookie' },
   );
 }
 
@@ -603,14 +617,26 @@ export async function onRequest(context: Context): Promise<Response> {
         suggestedLocale: country && SPANISH_SPEAKING_COUNTRIES.has(country) ? 'es' : 'en',
       });
     }
-    if (method === 'GET' && path === '/api/catalog') return catalog(env);
+    if (method === 'GET' && path === '/api/catalog') return catalog(env, await currentUser(request, env));
     if (method === 'GET' && path === '/api/health') {
-      const row = await env.DB.prepare('SELECT COUNT(*) AS artists FROM artists').first<{ artists: number }>();
+      const row = await env.DB.prepare('SELECT COUNT(*) AS artists FROM artists WHERE is_published = 1').first<{ artists: number }>();
       return json({ ok: true, artists: row?.artists ?? 0, storage: env.IMAGES ? 'r2' : env.IMAGES_KV ? 'kv' : 'none' });
     }
     if (method === 'GET' && path.startsWith('/api/images/')) {
       const key = decodeURIComponent(path.slice('/api/images/'.length));
       if (!key || key.includes('..')) return fail(400, 'bad image key');
+      // Uploaded images of a hidden room must not leak by direct URL:
+      // only the admin or the owning artist may fetch them.
+      const owner = await env.DB.prepare(
+        `SELECT a.id AS artist_id, a.is_published FROM artworks w JOIN artists a ON a.id = w.artist_id
+          WHERE w.image_key = ?`,
+      ).bind(key).first<{ artist_id: string; is_published: number }>();
+      if (owner && owner.is_published !== 1) {
+        const viewer = await currentUser(request, env);
+        if (!viewer || (viewer.role !== 'admin' && viewer.artist_id !== owner.artist_id)) {
+          return fail(404, 'image not found');
+        }
+      }
       if (env.IMAGES) {
         const object = await env.IMAGES.get(key);
         if (object) {
@@ -738,8 +764,10 @@ export async function onRequest(context: Context): Promise<Response> {
       if (maxArtworks === undefined) return fail(400, 'max artworks must be a whole number between 1 and 500, or empty for the global default');
       if (maxUploadMb === undefined) return fail(400, `max upload size must be between 0 and ${MAX_UPLOAD_MB_CAP} MB, or empty for the global default`);
       const order = await env.DB.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM artists').first<{ next: number }>();
+      // New rooms start hidden; the admin publishes when the room is ready.
+      const isPublished = body.isPublished === true ? 1 : 0;
       await env.DB.prepare(
-        'INSERT INTO artists (id, name, bio, color, wall, sort_order, created_at, max_artworks, max_upload_mb, exhibition_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO artists (id, name, bio, color, wall, sort_order, created_at, max_artworks, max_upload_mb, exhibition_title, is_published) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
         .bind(
           id,
@@ -752,9 +780,10 @@ export async function onRequest(context: Context): Promise<Response> {
           maxArtworks,
           maxUploadMb,
           exhibitionTitle,
+          isPublished,
         )
         .run();
-      return json({ artist: { id, name } }, 201);
+      return json({ artist: { id, name, isPublished: isPublished === 1 } }, 201);
     }
 
     const artistMatch = path.match(/^\/api\/artists\/([^/]+)$/);
@@ -769,6 +798,12 @@ export async function onRequest(context: Context): Promise<Response> {
       if (!isAdmin && (body.maxArtworks !== undefined || body.maxUploadMb !== undefined)) {
         return fail(403, 'only the admin can change artist limits');
       }
+      if (!isAdmin && body.isPublished !== undefined) {
+        return fail(403, 'only the admin can publish or hide a room');
+      }
+      if (body.isPublished !== undefined && typeof body.isPublished !== 'boolean') {
+        return fail(400, 'isPublished must be true or false');
+      }
       const maxArtworks = body.maxArtworks === undefined ? undefined : parseLimitOverride(body.maxArtworks, 'artworks');
       const maxUploadMb = body.maxUploadMb === undefined ? undefined : parseLimitOverride(body.maxUploadMb, 'mb');
       if (maxArtworks === undefined && body.maxArtworks !== undefined) {
@@ -779,20 +814,21 @@ export async function onRequest(context: Context): Promise<Response> {
       }
       const exhibitionTitle =
         body.exhibitionTitle === undefined ? undefined : cleanText(body.exhibitionTitle, 160) || null;
-      const current = await env.DB.prepare('SELECT max_artworks, max_upload_mb, exhibition_title FROM artists WHERE id = ?')
+      const current = await env.DB.prepare('SELECT max_artworks, max_upload_mb, exhibition_title, is_published FROM artists WHERE id = ?')
         .bind(artistId)
-        .first<{ max_artworks: number | null; max_upload_mb: number | null; exhibition_title: string | null }>();
+        .first<{ max_artworks: number | null; max_upload_mb: number | null; exhibition_title: string | null; is_published: number | null }>();
       if (!current) return fail(404, 'artist room not found');
       const result = await env.DB.prepare(
         `UPDATE artists SET name = COALESCE(?, name), bio = COALESCE(?, bio),
                 color = COALESCE(?, color), wall = COALESCE(?, wall),
-                max_artworks = ?, max_upload_mb = ?, exhibition_title = ? WHERE id = ?`,
+                max_artworks = ?, max_upload_mb = ?, exhibition_title = ?, is_published = ? WHERE id = ?`,
       )
         .bind(
           name, bio, color, wall,
           body.maxArtworks === undefined ? current.max_artworks : maxArtworks,
           body.maxUploadMb === undefined ? current.max_upload_mb : maxUploadMb,
           exhibitionTitle === undefined ? current.exhibition_title : exhibitionTitle,
+          body.isPublished === undefined ? (current.is_published ?? 0) : body.isPublished ? 1 : 0,
           artistId,
         )
         .run() as { meta?: { changes?: number } };
@@ -854,15 +890,16 @@ export async function onRequest(context: Context): Promise<Response> {
         .bind(artistId)
         .first<{ next: number }>();
       await env.DB.prepare(
-        `INSERT INTO artworks (id, artist_id, title, title_en, author, year, location, description,
+        `INSERT INTO artworks (id, artist_id, title, title_en, author, year, technique, location, description,
                                width, height, image_key, image_url, source_url, sort_order, created_at, updated_at,
                                price_amount, price_currency, purchase_url)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
         .bind(
           id, artistId, title, title,
           cleanText(form.get('author'), 200) || null,
           cleanText(form.get('year'), 40) || null,
+          cleanText(form.get('technique'), 200) || null,
           cleanText(form.get('location'), 200) || null,
           cleanText(form.get('description'), 2000) || null,
           width, height, imageKey, imageUrl,
@@ -913,18 +950,23 @@ export async function onRequest(context: Context): Promise<Response> {
         imageKey = null;
         imageUrl = candidate;
       }
+      // Fields present in the form replace the stored value (empty clears
+      // it); absent fields keep the existing value.
+      const textField = (name: string, max: number, current: string | null): string | null =>
+        form.has(name) ? cleanText(form.get(name), max) || null : current;
       await env.DB.prepare(
-        `UPDATE artworks SET title = ?, title_en = ?, author = ?, year = ?, location = ?, description = ?,
+        `UPDATE artworks SET title = ?, title_en = ?, author = ?, year = ?, technique = ?, location = ?, description = ?,
                 width = ?, height = ?, image_key = ?, image_url = ?, source_url = ?, updated_at = ?,
                 price_amount = ?, price_currency = ?, purchase_url = ?
           WHERE id = ?`,
       )
         .bind(
           title, title,
-          cleanText(form.get('author'), 200) || existing.author,
-          cleanText(form.get('year'), 40) || existing.year,
-          cleanText(form.get('location'), 200) || existing.location,
-          cleanText(form.get('description'), 2000) || existing.description,
+          textField('author', 200, existing.author),
+          textField('year', 40, existing.year),
+          textField('technique', 200, existing.technique ?? null),
+          textField('location', 200, existing.location),
+          textField('description', 2000, existing.description),
           width, height, imageKey, imageUrl,
           cleanText(form.get('source'), 1000) || existing.source_url,
           nowIso(), sale.priceAmount, sale.priceCurrency, sale.purchaseUrl, artworkId,

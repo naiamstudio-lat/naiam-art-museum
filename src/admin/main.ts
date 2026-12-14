@@ -23,6 +23,7 @@ interface Artist {
   maxArtworks?: number;
   maxUploadMb?: number;
   exhibitionTitle?: string;
+  isPublished?: boolean;
 }
 
 interface LimitsInfo {
@@ -51,6 +52,8 @@ interface ArtworkRecord {
   title: string;
   titleEn?: string;
   year?: string;
+  technique?: string;
+  techniqueEn?: string;
   image?: string;
   width: number;
   height: number;
@@ -353,6 +356,13 @@ function myRoomCard(): HTMLElement {
     card.append(el('p', 'No room is assigned to your account yet. Ask the admin to assign you a room.', 'muted'));
     return card;
   }
+  card.append(
+    el(
+      'p',
+      mine.isPublished ? `● ${t().admin.roomPublished}` : `● ${t().admin.roomHidden} — ${t().admin.roomHiddenNote}`,
+      mine.isPublished ? 'room-status published' : 'room-status hidden-room',
+    ),
+  );
   if (myLimits) {
     card.append(
       el(
@@ -539,13 +549,37 @@ function artistsCard(): HTMLElement {
   const card = el('section', undefined, 'card');
   card.append(el('h2', 'Artists & rooms'));
   card.append(el('p', 'One room per artist. Adding an artist creates their room; then invite them from Users & invites below and assign that room.', 'muted'));
+  card.append(el('p', t().admin.newRoomHiddenNote, 'muted small'));
   const list = el('div', undefined, 'grid');
   for (const artist of artists) {
     const count = artworks.filter((work) => work.artistId === artist.id).length;
     const box = el('div', undefined, 'card');
     const settings = adminSettings?.artists.find((entry) => entry.id === artist.id);
+    const statusBadge = el(
+      'span',
+      artist.isPublished ? `● ${t().admin.roomPublished}` : `● ${t().admin.roomHidden}`,
+      artist.isPublished ? 'room-status published' : 'room-status hidden-room',
+    );
+    const togglePublish = el('button', artist.isPublished ? t().admin.hideRoom : t().admin.publishRoom,
+      artist.isPublished ? '' : 'primary');
+    togglePublish.addEventListener('click', async () => {
+      try {
+        await apiJson(`artists/${encodeURIComponent(artist.id)}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ isPublished: !artist.isPublished }),
+        });
+        statusMessage = t().admin.roomStatusSaved(artist.name, !artist.isPublished);
+        await refresh();
+      } catch (error) {
+        statusMessage = error instanceof Error ? error.message : 'Save failed.';
+      }
+      render();
+    });
     box.append(
       el('strong', artist.name),
+      statusBadge,
+      togglePublish,
       el('p', artist.bio, 'muted small'),
       el(
         'p',
@@ -655,7 +689,7 @@ function artistsCard(): HTMLElement {
           exhibitionTitle: exhibitionTitle.value.trim(),
         }),
       });
-      statusMessage = `Room created for ${name.value.trim()}. Now invite them below.`;
+      statusMessage = `Room created for ${name.value.trim()} (hidden until you publish it). Now invite them below.`;
       await refresh();
     } catch (error) {
       statusMessage = error instanceof Error ? error.message : 'Could not add artist.';
@@ -774,7 +808,8 @@ function artworkFormCard(): HTMLElement {
   const grid = el('div', undefined, 'grid');
   const title = textInput(editing?.titleEn ?? editing?.title ?? '');
   title.required = true;
-  const year = textInput(editing?.year ?? '', 'e.g. 2026');
+  const year = textInput(editing?.year ?? '', t().admin.datePlaceholder);
+  const technique = textInput(editing?.techniqueEn ?? editing?.technique ?? '', t().admin.techniquePlaceholder);
   const room = el('select');
   const roomOptions = me?.role === 'admin' ? artists : artists.filter((artist) => artist.id === me?.artistId);
   for (const artist of roomOptions) room.append(new Option(artist.name, artist.id));
@@ -788,7 +823,7 @@ function artworkFormCard(): HTMLElement {
   height.type = 'number';
   height.step = '0.01';
   height.min = '0.05';
-  const description = textInput(editing?.descriptionEn ?? editing?.description ?? '', 'Shown on the artwork card');
+  const description = textInput(editing?.descriptionEn ?? editing?.description ?? '', 'Shown under the image on the catalogue card');
   const url = textInput(editing?.image?.startsWith('https://') ? editing.image : '', 'https://…');
   url.type = 'url';
   const file = el('input');
@@ -843,11 +878,12 @@ function artworkFormCard(): HTMLElement {
 
   grid.append(
     field('Title', title),
-    field('Year', year),
+    field(t().admin.techniqueLabel, technique),
+    field(t().admin.dateLabel, year),
     field('Room (artist)', room),
     field('Width (m)', width),
     field('Height (m)', height),
-    field('Description', description),
+    field(t().admin.descriptionLabel, description),
     field('Image URL (https, if not uploading)', url),
     fileLabel,
     field(t().admin.priceLabel, price),
@@ -890,6 +926,7 @@ function artworkFormCard(): HTMLElement {
     body.set('artistId', room.value);
     body.set('title', title.value.trim());
     body.set('year', year.value.trim());
+    body.set('technique', technique.value.trim());
     body.set('width', width.value);
     body.set('height', height.value);
     body.set('description', description.value.trim());
@@ -927,7 +964,7 @@ function artworksCard(): HTMLElement {
     const body = el('div');
     body.append(
       el('strong', work.titleEn ?? work.title),
-      el('span', `${artistName(work.artistId)}${work.year ? ` · ${work.year}` : ''} · ${work.width}×${work.height} m`),
+      el('span', `${artistName(work.artistId)}${work.techniqueEn ?? work.technique ? ` · ${work.techniqueEn ?? work.technique}` : ''}${work.year ? ` · ${work.year}` : ''} · ${work.width}×${work.height} m`),
     );
     if (work.priceAmount !== undefined) {
       body.append(el('span', formatPrice(work.priceAmount, work.priceCurrency ?? 'USD', locale()), 'price'));

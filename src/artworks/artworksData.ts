@@ -23,6 +23,8 @@ export interface ArtworkTexts {
   location?: string;
   /** Breve presentazione dell'opera, mostrata nella scheda. */
   description?: string;
+  /** Technique/medium, e.g. "Oil on canvas" / "Pintura sobre papel". */
+  technique?: string;
 }
 
 /** Un'opera come arriva da Sanity. */
@@ -149,6 +151,7 @@ type CatalogArtwork = Omit<Artwork, 'texts' | 'tour'> &
   ArtworkTexts & {
     titleEn?: string;
     authorEn?: string;
+    techniqueEn?: string;
     locationEn?: string;
     descriptionEn?: string;
     tour?: unknown;
@@ -156,18 +159,19 @@ type CatalogArtwork = Omit<Artwork, 'texts' | 'tour'> &
 
 /** Raccoglie i testi per lingua, e tiene solo le tappe valide della visita guidata. */
 function withTexts(entry: CatalogArtwork): Artwork {
-  const { title, titleEn, author, authorEn, location, locationEn, description, descriptionEn, tour, ...rest } = entry;
+  const { title, titleEn, author, authorEn, location, locationEn, description, descriptionEn, technique, techniqueEn, tour, ...rest } = entry;
   const artwork: Artwork = {
     ...rest,
     texts: {
       // User content is not translated: Spanish shows the original
       // fields, English uses the *En fields when the artist provided them.
-      es: { title, author, location, description },
+      es: { title, author, location, description, technique },
       en: {
         title: orOriginal(titleEn, title)!,
         author: orOriginal(authorEn, author),
         location: orOriginal(locationEn, location),
         description: orOriginal(descriptionEn, description),
+        technique: orOriginal(techniqueEn, technique),
       },
     },
   };
@@ -196,7 +200,7 @@ function findProblem(entry: unknown, usedIds: ReadonlySet<string>, artistIds: re
   if (!isPositive(fields.width) || !isPositive(fields.height)) return '"width" e "height" devono essere numeri positivi (metri)';
   if (!isText(fields.artistId)) return 'missing "artistId"';
   if (!artistIds.includes(fields.artistId)) return `artist "${fields.artistId}" is not in src/data/artists.ts`;
-  for (const key of ['titleEn', 'author', 'authorEn', 'location', 'locationEn', 'description', 'descriptionEn', 'image', 'thumb', 'source', 'movement', 'priceCurrency', 'purchaseUrl']) {
+  for (const key of ['titleEn', 'author', 'authorEn', 'location', 'locationEn', 'description', 'descriptionEn', 'technique', 'techniqueEn', 'image', 'thumb', 'source', 'movement', 'priceCurrency', 'purchaseUrl']) {
     if (fields[key] !== undefined && typeof fields[key] !== 'string') return `"${key}" deve essere un testo`;
   }
   if (fields.year !== undefined && !isText(fields.year) && typeof fields.year !== 'number') return '"year" deve essere un testo o un numero';
