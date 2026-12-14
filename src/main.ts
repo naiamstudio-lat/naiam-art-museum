@@ -246,21 +246,26 @@ const startTour = (group: THREE.Object3D) => {
   if (from) tour.start(group, from);
   else tour.requestStart(group);
 };
-const card = new ArtworkCard(container, controls, { startTour, view: (group) => viewer.requestStart(group) });
+const card = new ArtworkCard(container, controls, {
+  startTour,
+  view: (group) => viewer.requestStart(group),
+  close: () => viewer.exit(),
+});
 const tour = new GuidedTour({ museum, controls, toast, parent: container, reach, options: settings.tour });
 const viewer = new ArtworkViewer({ museum, controls, toast, parent: container, reach, options: settings.viewer });
 // La mappa grande della sala va sopra tutto il resto dell'interfaccia.
 const roomMap = new RoomMap(container, controls);
-// Clic (o tocco) sulla scena: il pulsante dell'audioguida, sopra la targhetta, fa partire la spiegazione; il quadro si
-// apre a tutto schermo, senza voce, anche se ha l'audioguida.
+// Explicit tap/click only: the headphones badge starts the audio guide;
+// tapping the painting itself opens the close-up detail (description +
+// listen button), with no narration until the visitor taps listen.
 controls.onTap = (pointer) => {
   const hit = pickArtworkPart(pointer, museum.camera, rooms.artworksRoot);
   if (!hit) return false;
   return hit.part === 'badge' ? tour.requestStart(hit.group) : viewer.requestStart(hit.group);
 };
 
-/** L'azione principale della scheda: l'audioguida se il quadro ce l'ha, altrimenti la vista a tutto schermo. */
-const openArtwork = (group: THREE.Object3D) => (artworkOf(group).tour?.length ? startTour(group) : viewer.requestStart(group));
+/** Explicit open (Enter key / hint chip): close-up detail, never auto-narration. */
+const openArtwork = (group: THREE.Object3D) => viewer.requestStart(group);
 
 // A ogni frame: sale da costruire o smontare, scheda (del quadro guardato al centro dello schermo, o di quello
 // nella vista ravvicinata), mappa, mirino e bollini delle visite guidate.
@@ -274,8 +279,11 @@ museum.onUpdate((delta) => {
   const hit = exploring ? pickArtworkPart(SCREEN_CENTER, museum.camera, rooms.artworksRoot) : null;
   const looked = hit?.group ?? null;
   const near = looked !== null && isNear(looked);
-  const focused = viewer.group ?? (near ? looked : null);
-  card.update(focused, exploring || (viewer.isActive && viewer.infoVisible), viewer.isActive);
+  // Proximity/looking only earns the small hint chip. The description +
+  // audio-guide card opens solely in the explicitly tapped close-up.
+  const hinted = exploring && near ? looked : null;
+  const focused = viewer.group ?? hinted;
+  card.update(viewer.group, hinted, exploring || (viewer.isActive && viewer.infoVisible), viewer.isActive);
   minimap.update(museum.camera, focused && artworkOf(focused).id, exploring);
   roomMap.update(museum.camera);
   aimHint.update(controls.isLocked && exploring, aimTarget(hit, near));
@@ -305,8 +313,8 @@ document.addEventListener('keydown', (event) => {
   if (openRoomMap()) event.preventDefault();
 });
 
-// Su PC Invio fa come il pulsante della scheda: l'audioguida se il quadro ce l'ha, altrimenti la vista a tutto schermo.
-// Anche dalla vista a tutto schermo Invio fa partire l'audioguida.
+// Desktop Enter opens the hinted painting's detail; inside the close-up,
+// Enter starts its audio guide (explicit listen action).
 document.addEventListener('keydown', (event) => {
   if (event.code !== 'Enter' || event.repeat || event.target instanceof HTMLButtonElement || tour.isActive) return;
   const viewing = viewer.group;
@@ -314,8 +322,8 @@ document.addEventListener('keydown', (event) => {
     if (!artworkOf(viewing).tour?.length) return;
     startTour(viewing);
   } else {
-    if (!controls.enabled || !card.current) return;
-    openArtwork(card.current);
+    if (!controls.enabled || !card.hintCurrent) return;
+    openArtwork(card.hintCurrent);
   }
   event.preventDefault();
 });

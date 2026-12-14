@@ -19,7 +19,7 @@ export const en: Strings = {
     move: '<strong>Move:</strong> W A S D or arrow keys · on touch, the joystick',
     look: '<strong>Look around:</strong> click the scene, then move the mouse · on touch, drag',
     rooms: '<strong>Each room belongs to one artist.</strong> Walk through the doors to visit the next artist.',
-    artworks: '<strong>Artworks:</strong> stop at the rope in front of a painting for its card; click it for a close-up or the narrated audio guide.',
+    artworks: '<strong>Artworks:</strong> tap or click a painting for its details and audio guide. Nothing opens just by walking close.',
     map: '<strong>Map:</strong> top right, or press M.',
     credit:
       'Vanguardiart, 3D technology by <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com<br />Built on <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum by zDarius21</a> (MIT). Demo rooms use public-domain artworks; sources are linked on each artwork card.',
@@ -58,11 +58,14 @@ export const en: Strings = {
     view: '⤢ Take a closer look',
     image: (source) => `Image: ${source} ↗`,
     buyOn: (marketplace) => `Buy on ${marketplace}`,
+    close: 'Close details',
+    tapForDetails: 'Tap for details',
+    clickForDetails: 'Click for details',
   },
   aim: {
     tourNear: 'Click for the audio guide',
     tourFar: 'Move closer for the audio guide',
-    viewNear: 'Click to take a closer look',
+    viewNear: 'Click for details',
   },
   hint: {
     title: 'Click to continue your visit',

@@ -1984,3 +1984,89 @@ button.pill[aria-pressed='true']:hover {
   .naiam-header__room { font-size: 0.82rem; }
   .naiam-header__button { padding: 0.38rem 0.7rem; font-size: 0.85rem; }
 }
+
+/* --- Minimal proximity hint: small bottom chip, never the full card --- */
+.artwork-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  z-index: 15;
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  max-width: min(26rem, calc(100% - 2rem - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  padding: 0.45rem 0.85rem;
+  border: 1px solid rgb(46 230 200 / 0.35);
+  border-radius: 999px;
+  background: rgb(10 12 18 / 0.78);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #f3efe8;
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1.25;
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+.artwork-hint[hidden] { display: none; }
+.artwork-hint__title {
+  min-width: 0;
+  overflow: hidden;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-style: italic;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artwork-hint__prompt {
+  flex-shrink: 0;
+  color: #2ee6c8;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.artwork-hint:focus-visible { outline: 2px solid #2ee6c8; outline-offset: 2px; }
+
+/* Clear close button on the explicitly opened detail card. */
+.card { padding-right: 3rem; }
+.card__close {
+  position: absolute;
+  top: 0.55rem;
+  right: 0.55rem;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid rgb(255 255 255 / 0.28);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.08);
+  color: #f3efe8;
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.card__close:hover { background: rgb(255 255 255 / 0.18); }
+.card__close:focus-visible { outline: 2px solid #2ee6c8; outline-offset: 2px; }
+
+@media (max-width: 600px) {
+  /* Keep the chip clear of the bottom-left joystick and safe areas. */
+  .artwork-hint {
+    left: calc(50% + 3.4rem);
+    max-width: calc(100% - 10.5rem - env(safe-area-inset-right));
+    font-size: 0.8rem;
+  }
+  /* Detail card sits below the wrapped navbar, not over it. */
+  .card {
+    top: calc(7rem + env(safe-area-inset-top));
+    max-height: calc(100dvh - 11.5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+  }
+}
+
+@media (max-height: 500px) and (min-width: 600px) {
+  .artwork-hint {
+    left: calc(50% + 3.4rem);
+    max-width: calc(100% - 12rem);
+  }
+  .card--viewing {
+    top: calc(4.5rem + env(safe-area-inset-top));
+  }
+}

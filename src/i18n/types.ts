@@ -56,6 +56,9 @@ export interface Strings {
     view: string;
     image: (source: string) => string;
     buyOn: (marketplace: string) => string;
+    close: string;
+    tapForDetails: string;
+    clickForDetails: string;
   };
   aim: { tourNear: string; tourFar: string; viewNear: string };
   hint: { title: string; help: string };

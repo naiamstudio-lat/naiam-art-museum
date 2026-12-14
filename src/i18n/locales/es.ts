@@ -20,7 +20,7 @@ export const es: Strings = {
     look: '<strong>Mirá alrededor:</strong> hacé click en la escena y mové el mouse · en táctil, arrastrá',
     rooms: '<strong>Cada sala pertenece a un artista.</strong> Cruzá las puertas para visitar al siguiente artista.',
     artworks:
-      '<strong>Obras:</strong> parate en la cuerda frente a un cuadro para ver su ficha; hacé click para verlo de cerca o escuchar la audioguía narrada.',
+      '<strong>Obras:</strong> tocá o hacé click en un cuadro para ver su ficha y la audioguía. Nada se abre solo por acercarte.',
     map: '<strong>Mapa:</strong> arriba a la derecha, o presioná M.',
     credit:
       'Vanguardiart, tecnología 3D de <a href="https://naiamstudio.com" target="_blank" rel="noopener">Naiam Studio</a> · naiamstudio.com<br />Construido sobre <a href="https://github.com/zDarius21/OpenMuseum" target="_blank" rel="noopener">OpenMuseum de zDarius21</a> (MIT). Las salas demo usan obras de dominio público; las fuentes están enlazadas en cada ficha.',
@@ -59,11 +59,14 @@ export const es: Strings = {
     view: '⤢ Ver de cerca',
     image: (source) => `Imagen: ${source} ↗`,
     buyOn: (marketplace) => `Comprar en ${marketplace}`,
+    close: 'Cerrar la ficha',
+    tapForDetails: 'Tocá para ver la ficha',
+    clickForDetails: 'Click para ver la ficha',
   },
   aim: {
     tourNear: 'Click para escuchar la audioguía',
     tourFar: 'Acercate para escuchar la audioguía',
-    viewNear: 'Click para ver de cerca',
+    viewNear: 'Click para ver la ficha',
   },
   hint: {
     title: 'Hacé click para seguir la visita',

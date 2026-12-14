@@ -7,12 +7,10 @@ import { formatYear, t } from '../i18n/strings';
 import { HEADPHONES_ICON } from './icons';
 import { formatPrice, marketplaceOf } from '../marketplace';
 
-/** Quanto resta visibile la scheda, in millisecondi, dopo aver distolto lo sguardo: evita lampeggi tra un quadro e l'altro. */
-const HIDE_DELAY = 600;
-
 export interface ArtworkCardActions {
   startTour(group: THREE.Object3D): void;
   view(group: THREE.Object3D): void;
+  close(): void;
 }
 
 /**
@@ -22,12 +20,13 @@ export interface ArtworkCardActions {
 export class ArtworkCard {
   private readonly controls: PlayerControls;
   private readonly root: HTMLElement;
+  private readonly hint: HTMLButtonElement;
   private readonly actions: ArtworkCardActions;
   private group: THREE.Object3D | null = null;
+  private hintGroup: THREE.Object3D | null = null;
   private touch = false;
   private viewing = false;
   private language: Language = language();
-  private hideAt: number | null = null;
 
   constructor(parent: HTMLElement, controls: PlayerControls, actions: ArtworkCardActions) {
     this.controls = controls;
@@ -44,44 +43,77 @@ export class ArtworkCard {
       const action = target.closest<HTMLElement>('[data-action]')?.dataset.action;
       if (this.group && action === 'tour') this.actions.startTour(this.group);
       if (this.group && action === 'view') this.actions.view(this.group);
+      if (action === 'close') this.actions.close();
       if (target.closest('.card__more')) this.toggleDescription();
     });
-    parent.append(this.root);
+
+    // Minimal proximity hint only: title + tap/click prompt in a small
+    // bottom chip. The full description/audio-guide card never opens
+    // just because the visitor walked close to a painting.
+    this.hint = document.createElement('button');
+    this.hint.type = 'button';
+    this.hint.className = 'artwork-hint';
+    this.hint.hidden = true;
+    this.hint.addEventListener('click', () => {
+      if (this.hintGroup) this.actions.view(this.hintGroup);
+    });
+    parent.append(this.root, this.hint);
   }
 
-  /** Il quadro di cui è aperta la scheda, se c'è. */
+  /** The artwork whose detail card is open, if any. */
   get current(): THREE.Object3D | null {
     return this.root.hidden ? null : this.group;
   }
 
+  /** The nearby artwork named by the small hint chip, if any. */
+  get hintCurrent(): THREE.Object3D | null {
+    return this.hint.hidden ? null : this.hintGroup;
+  }
+
   /**
-   * Da chiamare a ogni frame con il quadro da mostrare (o null). Con `visible` false la scheda si chiude subito,
-   * per esempio durante una visita guidata; con `viewing` true il quadro è già nella vista ravvicinata.
+   * Called every frame. `detailGroup` is the artwork explicitly opened
+   * by tap/click (close-up view); only it gets the description and
+   * audio-guide card. `hintGroup` is merely nearby and looked at: it
+   * only gets the small bottom chip, never the card.
    */
-  update(group: THREE.Object3D | null, visible: boolean, viewing: boolean): void {
+  update(detailGroup: THREE.Object3D | null, hintGroup: THREE.Object3D | null, visible: boolean, viewing: boolean): void {
     if (!visible) {
       this.hide();
       return;
     }
-    if (!group) {
-      if (!this.group) return;
-      const now = performance.now();
-      this.hideAt ??= now + HIDE_DELAY;
-      if (now >= this.hideAt) this.hide();
-      return;
+    const touch = this.controls.isTouchMode;
+    const stale = touch !== this.touch || viewing !== this.viewing || language() !== this.language;
+
+    if (detailGroup) {
+      if (detailGroup !== this.group || stale) {
+        this.group = detailGroup;
+        this.root.classList.toggle('card--viewing', viewing);
+        this.render(artworkOf(detailGroup));
+      }
+      this.root.hidden = false;
+    } else {
+      this.root.hidden = true;
+      this.group = null;
     }
 
-    this.hideAt = null;
-    const touch = this.controls.isTouchMode;
-    if (group !== this.group || touch !== this.touch || viewing !== this.viewing || language() !== this.language) {
-      this.group = group;
-      this.touch = touch;
-      this.viewing = viewing;
-      this.language = language();
-      this.root.classList.toggle('card--viewing', viewing);
-      this.render(artworkOf(group));
+    const nextHint = viewing ? null : hintGroup;
+    if (nextHint) {
+      if (nextHint !== this.hintGroup || stale) {
+        this.hintGroup = nextHint;
+        const { title } = textsOf(artworkOf(nextHint));
+        const prompt = touch ? t().card.tapForDetails : t().card.clickForDetails;
+        this.hint.innerHTML = `<span class="artwork-hint__title">${escapeHtml(title)}</span><span class="artwork-hint__prompt">${escapeHtml(prompt)}</span>`;
+        this.hint.setAttribute('aria-label', `${title} — ${prompt}`);
+      }
+      this.hint.hidden = false;
+    } else {
+      this.hint.hidden = true;
+      this.hintGroup = null;
     }
-    this.root.hidden = false;
+
+    this.touch = touch;
+    this.viewing = viewing;
+    this.language = language();
   }
 
   /** Sugli schermi piccoli la descrizione è ridotta a poche righe: il pulsante la apre e la richiude. */
@@ -95,8 +127,9 @@ export class ArtworkCard {
 
   private hide(): void {
     this.root.hidden = true;
+    this.hint.hidden = true;
     this.group = null;
-    this.hideAt = null;
+    this.hintGroup = null;
   }
 
   private render(artwork: Artwork): void {
@@ -130,6 +163,7 @@ export class ArtworkCard {
 
     this.root.classList.remove('card--expanded');
     this.root.innerHTML = `
+      <button type="button" class="card__close" data-action="close" aria-label="${escapeHtml(text.close)}" title="${escapeHtml(text.close)}">✕</button>
       ${author ? `<p class="card__author">${escapeHtml(author)}</p>` : ''}
       <h2 class="card__title">${escapeHtml(title)}</h2>
       <p class="card__meta">${escapeHtml(meta)}</p>
