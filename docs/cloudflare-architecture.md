@@ -25,7 +25,7 @@ on the Pages project for both production and preview environments.
 
 ## Auth & roles (enforced server-side in the API)
 
-- Passwords: PBKDF2-HMAC-SHA256 (150k iterations, per-user salt) via
+- Passwords: PBKDF2-HMAC-SHA256 (100k iterations — the Workers WebCrypto cap — per-user salt) via
   WebCrypto. Sessions: opaque random tokens, only their SHA-256 hash is
   stored in D1; cookie is `HttpOnly; Secure; SameSite=Lax`, 30 days.
 - Every mutation requires the `x-naiam-admin: 1` header and a same-origin

@@ -69,7 +69,8 @@ const SESSION_COOKIE = 'naiam_museum_session';
 const SESSION_DAYS = 30;
 const INVITE_DAYS = 14;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const PBKDF2_ITERATIONS = 150_000;
+// Cloudflare Workers caps WebCrypto PBKDF2 at 100,000 iterations.
+const PBKDF2_ITERATIONS = 100_000;
 const IMAGE_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
