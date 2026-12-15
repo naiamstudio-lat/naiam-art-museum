@@ -13,13 +13,11 @@ needed); canonical/OG/hreflang and new invite links point to
 vanguardiart.com. The legacy subdomain
 https://vanguardiart.naiamstudio.com/ (Worker proxy, below) and the Pages
 origin https://naiam-art-museum.pages.dev/ (panel at `/panel`, API under
-`/api/*`) keep working; redirecting the subdomain to the new domain is
-Ethan's pending decision. Interim note: the apex Pages custom-domain
-validation (added before zone activation) stayed pending after the zone
-activated, so Worker `vanguardiart-com-proxy`
-(`cloudflare/vanguardiart-com-proxy.js`, routes `vanguardiart.com/*` +
-`www.vanguardiart.com/*`, www 301s to apex) serves the apex meanwhile;
-remove its routes once the apex Pages domain reports active.
+`/api/*`) keep working. Ethan confirmed https://vanguardiart.com/ opens well on
+2026-12-15; the apex Pages domain is active, the interim
+`vanguardiart-com-proxy` Worker was removed (www -> apex 301 now via a
+zone Redirect Rule), and the legacy subdomain got a **smart fallback
+redirect** (approved by Ethan 2026-12-15, see below).
 
 ## Subdomain serving (Worker proxy pattern)
 
@@ -52,6 +50,17 @@ abarthmad-client.naiamstudio.com:
   still rejected.
 - If the banned-domain appeal succeeds, the hostname can attach directly
   to Pages and this Worker/DNS workaround can be retired.
+- **Smart fallback redirect (live 2026-12-15):** the same Worker first
+  health-checks `https://vanguardiart.com/api/health` (1.5s timeout,
+  result cached at the edge 45s via the Cache API). For GET/HEAD
+  page/asset requests, healthy -> **302** (never 301, so browsers do
+  not cache it permanently and fallback stays possible) to the same
+  path+query on vanguardiart.com with `Cache-Control: no-store`;
+  unhealthy/timeout -> the museum is served on the subdomain via the
+  proxy behavior above, so visitors keep working while the .com is
+  down. Non-GET/HEAD requests are never redirected (login POSTs keep
+  their body) and `/api/*` is excluded so JSON clients on the
+  subdomain keep getting JSON.
 
 ## Share previews & language entry paths
 
