@@ -92,6 +92,7 @@ export interface Strings {
     popupFree: string;
     notNow: string;
     closePopup: string;
+    closeCheckout: string;
   };
   tour: {
     label: string;

@@ -101,9 +101,10 @@ container.append(header);
 // plus a one-time invitation card; both auto-expire after the event.
 const eventPromo = createEventPromo(container);
 
-// Desktop immersive hint: once pointer lock engages, briefly remind the
-// visitor that Esc exits. Fades out on its own; never blocks clicks and
-// never shows on touch devices.
+// Desktop immersive hint: while pointer lock is engaged, a floating
+// pill stays visible the whole session so the visitor always knows Esc
+// exits (it only dims after a few seconds, never disappears). Never
+// blocks clicks and never shows on touch devices.
 const escHint = document.createElement('div');
 escHint.className = 'esc-hint';
 escHint.setAttribute('aria-hidden', 'true');
@@ -114,8 +115,9 @@ document.addEventListener('pointerlockchange', () => {
   const locked = document.pointerLockElement !== null;
   const finePointer = window.matchMedia('(pointer: fine)').matches;
   escHint.classList.toggle('is-visible', locked && finePointer);
+  escHint.classList.remove('is-dimmed');
   if (locked && finePointer) {
-    escHintTimer = window.setTimeout(() => escHint.classList.remove('is-visible'), 4000);
+    escHintTimer = window.setTimeout(() => escHint.classList.add('is-dimmed'), 6000);
   }
 });
 const headerRoom = header.querySelector<HTMLElement>('.naiam-header__room')!;

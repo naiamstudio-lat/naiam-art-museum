@@ -100,6 +100,7 @@ export const es: Strings = {
     popupWhere: 'Av. San Martín 4413 · Río Ceballos, Córdoba',
     popupFree: 'Entrada gratuita · cupo con aprobación',
     notNow: 'Ahora no',
+    closeCheckout: 'Cerrar inscripción al evento',
     closePopup: 'Cerrar invitación al evento',
   },
   tour: {

@@ -2241,17 +2241,19 @@ button.pill[aria-pressed='true']:hover {
 .esc-hint {
   position: absolute;
   left: 50%;
-  top: calc(4.4rem + var(--event-bar-height) + env(safe-area-inset-top));
-  z-index: 16;
-  transform: translate(-50%, -0.35rem);
-  padding: 0.42rem 0.9rem;
+  bottom: calc(1.4rem + env(safe-area-inset-bottom));
+  z-index: 26;
+  transform: translate(-50%, 0.35rem);
+  padding: 0.55rem 1.1rem;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.45);
   border: 1px solid rgb(167 139 250 / 0.4);
   border-radius: 999px;
   background: rgb(10 12 18 / 0.72);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   color: #f3efe8;
-  font-size: 0.85rem;
+  font-size: 0.95rem;
+  font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
   pointer-events: none;
@@ -2262,6 +2264,8 @@ button.pill[aria-pressed='true']:hover {
   opacity: 1;
   transform: translate(-50%, 0);
 }
+/* After a few seconds it only dims; it never disappears while locked. */
+.esc-hint.is-visible.is-dimmed { opacity: 0.62; }
 .esc-hint kbd {
   display: inline-block;
   padding: 0.05rem 0.45rem;
@@ -2797,3 +2801,53 @@ button.pill[aria-pressed='true']:hover {
 @media (prefers-reduced-motion: reduce) {
   .event-popup { transition: none; transform: none; }
 }
+
+/* Desktop: invitation card larger and more present. */
+@media (min-width: 641px) {
+  .event-popup { width: min(38rem, calc(100% - 3rem)); right: 1.5rem; bottom: 1.5rem; }
+  .event-popup__card { padding: 2rem 2.4rem 2.1rem; border-radius: 22px; }
+  .event-popup__wordmark { font-size: 3.6rem; }
+  .event-popup__line { margin: 0.45rem auto 1rem; }
+  .event-popup__title { font-size: 2.05rem; }
+  .event-popup__artists { font-size: 1.12rem; margin-bottom: 0.85rem; }
+  .event-popup__when, .event-popup__where { font-size: 1.08rem; }
+  .event-popup__free { font-size: 1rem; }
+  .event-popup__actions { margin-top: 1.4rem; gap: 1rem; }
+  .event-popup__button { padding: 0.8rem 1.7rem; font-size: 1.08rem; }
+  .event-popup__later { font-size: 1.02rem; }
+  .event-popup__close { font-size: 1.25rem; top: 0.7rem; right: 0.85rem; }
+}
+
+/* Luma checkout overlay: larger card on desktop + our always-visible ✕.
+   Luma's stylesheet loads after ours, so these use higher specificity. */
+@media (min-width: 641px) {
+  body .luma-checkout--overlay .luma-checkout--modal {
+    width: min(680px, calc(100% - 64px));
+    height: min(780px, calc(100% - 64px));
+    max-width: 680px;
+    max-height: 780px;
+    border-radius: 16px;
+  }
+}
+/* Hide Luma's small translucent close button; ours replaces it. */
+body .luma-checkout--overlay .luma-checkout--close-btn { display: none; }
+.vanguardiart-luma-close {
+  position: fixed;
+  z-index: 100000;
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  border: 2px solid rgb(10 10 16 / 0.12);
+  background: #fff;
+  color: #0a0a10;
+  font-size: 1.35rem;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.vanguardiart-luma-close:hover { background: #e9fff9; transform: scale(1.06); }
+.vanguardiart-luma-close:focus-visible { outline: 3px solid #2ee6c8; outline-offset: 2px; }

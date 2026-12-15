@@ -63,6 +63,59 @@ function loadLumaCheckout(): void {
   document.head.append(script);
 }
 
+/**
+ * Luma's own checkout close button is a small translucent circle in the
+ * viewport corner, easy to miss on desktop. Add our own large, always
+ * visible ✕ anchored to the checkout card's top-right corner whenever
+ * the overlay opens (theirs is hidden in CSS to avoid a duplicate).
+ * Clicking removes the overlay exactly like Luma's own close handler,
+ * so reopening checkout keeps working.
+ */
+function watchLumaCheckout(): void {
+  const enhance = (overlay: HTMLElement) => {
+    if (overlay.dataset.vanguardiartClose) return;
+    overlay.dataset.vanguardiartClose = '1';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'vanguardiart-luma-close';
+    close.textContent = '✕';
+    close.setAttribute('aria-label', t().event.closeCheckout);
+    const place = () => {
+      if (!overlay.isConnected) {
+        window.removeEventListener('resize', place);
+        return;
+      }
+      const modal = overlay.querySelector('.luma-checkout--modal');
+      const rect = modal?.getBoundingClientRect();
+      if (!rect || rect.width === 0) return;
+      // Overlap the card corner; keep fully on-screen on small viewports.
+      const x = Math.min(rect.right - 26, window.innerWidth - 64);
+      const y = Math.max(rect.top - 26, 12);
+      close.style.left = `${Math.max(x, 12)}px`;
+      close.style.top = `${y}px`;
+    };
+    close.addEventListener('click', (event) => {
+      event.stopPropagation();
+      overlay.remove();
+    });
+    overlay.append(close);
+    window.addEventListener('resize', place);
+    requestAnimationFrame(place);
+    // The modal scales in; re-anchor once its transition settles.
+    window.setTimeout(place, 350);
+  };
+  const scan = () =>
+    document
+      .querySelectorAll<HTMLElement>('.luma-checkout--overlay')
+      .forEach(enhance);
+  new MutationObserver(scan).observe(document.body, { childList: true });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    document.querySelector('.luma-checkout--overlay')?.remove();
+  });
+  scan();
+}
+
 function checkoutButton(className: string): HTMLAnchorElement {
   const button = document.createElement('a');
   button.className = `${className} luma-checkout--button`;
@@ -170,11 +223,14 @@ export function createEventPromo(container: HTMLElement): EventPromo {
     popupButton.textContent = text.register;
     popup.querySelector('[data-event="later"]')!.textContent = text.notNow;
     popup.querySelector('[data-event="close"]')!.setAttribute('aria-label', text.closePopup);
+    document.querySelector('.vanguardiart-luma-close')?.setAttribute('aria-label', text.closeCheckout);
     setBarHeight();
   };
   render();
   onLanguageChange(render);
 
+  // Watch for Luma's overlay so our close ✕ rides on top of it.
+  watchLumaCheckout();
   // Both checkout buttons exist now: safe to load Luma once.
   loadLumaCheckout();
 
