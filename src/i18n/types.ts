@@ -78,6 +78,21 @@ export interface Strings {
     label: string;
   };
   hint: { title: string; help: string; escBefore: string; escAfter: string };
+  /** Temporary in-person event promotion (announcement bar + popup). */
+  event: {
+    barText: string;
+    barTextShort: string;
+    register: string;
+    dismissBar: string;
+    popupLabel: string;
+    popupTitle: string;
+    popupArtists: string;
+    popupWhen: string;
+    popupWhere: string;
+    popupFree: string;
+    notNow: string;
+    closePopup: string;
+  };
   tour: {
     label: string;
     tooFar: string;

@@ -23,6 +23,7 @@ import { GuidedTour } from './tour/GuidedTour';
 import { AimHint, type AimTarget } from './ui/AimHint';
 import { ArtworkCard } from './ui/ArtworkCard';
 import { createControlsHint } from './ui/ControlsHint';
+import { createEventPromo } from './ui/EventPromo';
 import { Minimap } from './ui/Minimap';
 import { isTouchDevice, MobileOnboarding } from './ui/MobileOnboarding';
 import { RoomMap } from './ui/RoomMap';
@@ -95,6 +96,10 @@ header.innerHTML = `
   </nav>`;
 header.querySelector('.naiam-header__actions')!.append(createLanguageToggle());
 container.append(header);
+
+// Temporary event promotion: white announcement bar above the navbar
+// plus a one-time invitation card; both auto-expire after the event.
+const eventPromo = createEventPromo(container);
 
 // Desktop immersive hint: once pointer lock engages, briefly remind the
 // visitor that Esc exits. Fades out on its own; never blocks clicks and
@@ -273,6 +278,7 @@ async function createMuseum(): Promise<void> {
   await rooms.enter(() => {});
   loading.remove();
   mobileOnboarding.maybeShow();
+  eventPromo.museumReady();
   const room = rooms.current;
   if (room) announceRoom(room, rooms.rooms.length);
 }
