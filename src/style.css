@@ -1941,11 +1941,57 @@ button.pill[aria-pressed='true']:hover {
 
 .naiam-loading {
   position: absolute; inset: 0; z-index: 30;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem;
-  background: #07070b; color: #d9d9e6;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.1rem;
+  padding: calc(1.5rem + env(safe-area-inset-top)) calc(1.25rem + env(safe-area-inset-right))
+    calc(1.5rem + env(safe-area-inset-bottom)) calc(1.25rem + env(safe-area-inset-left));
+  text-align: center;
+  background:
+    radial-gradient(60% 45% at 50% 42%, rgb(46 230 200 / 0.10), transparent 70%),
+    radial-gradient(55% 40% at 50% 62%, rgb(167 139 250 / 0.12), transparent 70%),
+    #07070b;
+  color: #d9d9e6;
   font-family: 'Source Sans 3', system-ui, sans-serif;
 }
-.naiam-loading img { width: min(220px, 55vw); height: auto; border-radius: 12px; }
+.naiam-loading__brand {
+  display: flex; flex-direction: column; align-items: center; gap: 0.35rem;
+  max-width: 100%;
+  animation: naiam-loading-in 0.7s ease-out both;
+}
+.naiam-loading__wordmark {
+  font-family: 'Dancing Script', 'Segoe Script', cursive;
+  font-size: clamp(4rem, 15.5vw, 12rem);
+  font-weight: 600;
+  line-height: 1.05;
+  color: #fff;
+  white-space: nowrap;
+  text-shadow: 0 0 42px rgb(46 230 200 / 0.28), 0 0 90px rgb(167 139 250 / 0.22);
+}
+.naiam-loading__by {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  font-style: italic; font-size: 1rem; color: #a7a7bd;
+}
+.naiam-loading__by img { height: 1.7rem; width: auto; }
+.naiam-loading__bar {
+  width: min(220px, 55vw); height: 3px; border-radius: 999px; overflow: hidden;
+  background: rgb(167 139 250 / 0.22);
+}
+.naiam-loading__bar span {
+  display: block; height: 100%; width: 40%; border-radius: inherit;
+  background: linear-gradient(90deg, #2ee6c8, #a78bfa);
+  animation: naiam-loading-slide 1.15s ease-in-out infinite;
+}
+.naiam-loading p { margin: 0; font-size: 0.98rem; color: #a7a7bd; }
+@keyframes naiam-loading-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes naiam-loading-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .naiam-loading__brand, .naiam-loading__bar span { animation: none; }
+}
 
 .naiam-help {
   position: absolute; inset: 0; z-index: 40;

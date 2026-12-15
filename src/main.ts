@@ -125,7 +125,14 @@ let previewState: { roomId: string; isPublished: boolean } | undefined;
 
 const loading = document.createElement('div');
 loading.className = 'naiam-loading';
-loading.innerHTML = `<img src="${import.meta.env.BASE_URL}naiam-logo.png" alt="" /><p></p>`;
+loading.setAttribute('role', 'status');
+loading.innerHTML = `
+  <div class="naiam-loading__brand">
+    <span class="naiam-loading__wordmark">Vanguardiart</span>
+    <span class="naiam-loading__by">by <img src="${import.meta.env.BASE_URL}naiam-logo-transparent.png" alt="Naiam Studio" /></span>
+  </div>
+  <div class="naiam-loading__bar" aria-hidden="true"><span></span></div>
+  <p></p>`;
 container.append(loading);
 
 const help = document.createElement('div');
