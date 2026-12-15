@@ -17,6 +17,11 @@ export const es: Strings = {
     previewHidden: 'Vista previa — sala oculta (el público no la ve)',
     previewRoom: 'Vista previa de la sala',
   },
+  social: {
+    follow: 'Seguinos',
+    followOn: (network, handle) => `Seguinos en ${network} ${handle}`,
+    followAria: (network, handle) => `Seguir a Vanguardiart en ${network}, ${handle} (se abre en una pestaña nueva)`,
+  },
   help: {
     title: 'Cómo visitar',
     move: '<strong>Movete:</strong> W A S D o las flechas · en pantalla táctil, el joystick',

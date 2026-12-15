@@ -1,5 +1,6 @@
 import { onLanguageChange } from '../i18n/language';
 import { t } from '../i18n/strings';
+import { createFollowLink, PRIMARY_SOCIAL } from './SocialLinks';
 
 /**
  * Temporary in-person event promotion: a white announcement bar above
@@ -189,9 +190,12 @@ export function createEventPromo(container: HTMLElement): EventPromo {
       <div class="event-popup__actions">
         <button type="button" class="event-popup__later" data-event="later"></button>
       </div>
+      <p class="event-popup__social"></p>
     </div>`;
   const popupButton = checkoutButton('event-popup__button');
   popup.querySelector('.event-popup__actions')!.prepend(popupButton);
+  const followPopup = createFollowLink('event-popup__follow');
+  popup.querySelector('.event-popup__social')!.append(followPopup.element);
   container.append(popup);
 
   let popupSettled = storageGet(POPUP_STORAGE_KEY) !== null;
@@ -223,6 +227,9 @@ export function createEventPromo(container: HTMLElement): EventPromo {
     popupButton.textContent = text.register;
     popup.querySelector('[data-event="later"]')!.textContent = text.notNow;
     popup.querySelector('[data-event="close"]')!.setAttribute('aria-label', text.closePopup);
+    const social = t().social;
+    followPopup.label.textContent = social.followOn(PRIMARY_SOCIAL.name, PRIMARY_SOCIAL.handle);
+    followPopup.element.setAttribute('aria-label', social.followAria(PRIMARY_SOCIAL.name, PRIMARY_SOCIAL.handle));
     document.querySelector('.vanguardiart-luma-close')?.setAttribute('aria-label', text.closeCheckout);
     setBarHeight();
   };

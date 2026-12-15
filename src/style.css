@@ -1930,6 +1930,18 @@ button.pill[aria-pressed='true']:hover {
   cursor: pointer; text-decoration: none; white-space: nowrap;
 }
 .naiam-header__button:hover { border-color: #2ee6c8; color: #2ee6c8; }
+/* "Follow us" pill: Instagram glyph in mint, label in white. */
+.naiam-header__follow {
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  border-color: rgb(46 230 200 / 0.65);
+  background: linear-gradient(120deg, rgb(46 230 200 / 0.16), rgb(167 139 250 / 0.16)), rgb(18 18 28 / 0.82);
+}
+.naiam-header__follow svg { width: 1.05rem; height: 1.05rem; flex: none; color: #2ee6c8; }
+.naiam-header__follow:hover { color: #fff; border-color: #a78bfa; }
+.naiam-header__follow:hover svg { color: #a78bfa; }
+.naiam-header__follow:focus-visible,
+.naiam-help__follow:focus-visible,
+.event-popup__follow:focus-visible { outline: 2px solid #2ee6c8; outline-offset: 2px; }
 .lang-toggle {
   display: inline-flex; align-items: center; gap: 0.15rem;
   border: 1px solid rgb(167 139 250 / 0.55); border-radius: 999px;
@@ -2013,6 +2025,13 @@ button.pill[aria-pressed='true']:hover {
 .naiam-help__card h2 { margin: 0 0 0.7rem; font-family: 'Cormorant Garamond', Georgia, serif; font-size: 1.8rem; }
 .naiam-help__card a { color: #2ee6c8; }
 .naiam-help__credit { color: #a7a7bd; font-size: 0.9rem; }
+.naiam-help__social { margin: 1rem 0 0.4rem; }
+.naiam-help__follow {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  color: #2ee6c8; font-weight: 700; text-decoration: none;
+}
+.naiam-help__follow svg { width: 1.15rem; height: 1.15rem; flex: none; }
+.naiam-help__follow:hover { color: #a78bfa; }
 .naiam-artists { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: 0.55rem; }
 .naiam-artists__item {
   width: 100%; text-align: left; cursor: pointer;
@@ -2037,6 +2056,10 @@ button.pill[aria-pressed='true']:hover {
   .naiam-header__brand img { height: 1.7rem; }
   .naiam-header__room { font-size: 0.82rem; }
   .naiam-header__button { padding: 0.38rem 0.7rem; font-size: 0.85rem; }
+  /* Follow pill goes icon-only so Artists / Acceso / ES-EN still fit. */
+  .naiam-header__follow { padding: 0.38rem 0.55rem; }
+  .naiam-header__follow .follow-link__label { display: none; }
+  .naiam-header__follow svg { width: 1.15rem; height: 1.15rem; }
 }
 
 /* --- Minimal proximity hint: small bottom chip, never the full card --- */
@@ -2786,6 +2809,13 @@ button.pill[aria-pressed='true']:hover {
   cursor: pointer;
 }
 .event-popup__later:hover { color: #fff; }
+.event-popup__social { margin: 0.85rem 0 0; }
+.event-popup__follow {
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  color: #2ee6c8; font-size: 0.92rem; font-weight: 700; text-decoration: none;
+}
+.event-popup__follow svg { width: 1.05rem; height: 1.05rem; flex: none; }
+.event-popup__follow:hover { color: #a78bfa; }
 /* Phones: bottom sheet above the joystick corner, full width. */
 @media (max-width: 640px) {
   .event-popup {

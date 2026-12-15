@@ -20,6 +20,12 @@ export interface Strings {
     previewHidden: string;
     previewRoom: string;
   };
+  /** "Follow us" social buttons (navbar, event popup, help). */
+  social: {
+    follow: string;
+    followOn: (network: string, handle: string) => string;
+    followAria: (network: string, handle: string) => string;
+  };
   help: {
     title: string;
     move: string;

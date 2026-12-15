@@ -27,6 +27,7 @@ import { createEventPromo } from './ui/EventPromo';
 import { Minimap } from './ui/Minimap';
 import { isTouchDevice, MobileOnboarding } from './ui/MobileOnboarding';
 import { RoomMap } from './ui/RoomMap';
+import { createFollowLink, PRIMARY_SOCIAL } from './ui/SocialLinks';
 import { Toast } from './ui/Toast';
 import { ArtworkViewer } from './viewer/ArtworkViewer';
 
@@ -94,7 +95,12 @@ header.innerHTML = `
     <a class="naiam-header__button" data-action="panel" href="${import.meta.env.BASE_URL}panel"></a>
     <button type="button" class="naiam-header__button" data-action="help">?</button>
   </nav>`;
-header.querySelector('.naiam-header__actions')!.append(createLanguageToggle());
+// "Follow us" pill first in the actions row; icon-only on phones so
+// the navbar never overflows next to Artists / Sign in / ES-EN.
+const followNav = createFollowLink('naiam-header__button naiam-header__follow');
+const headerActions = header.querySelector('.naiam-header__actions')!;
+headerActions.prepend(followNav.element);
+headerActions.append(createLanguageToggle());
 container.append(header);
 
 // Temporary event promotion: white announcement bar above the navbar
@@ -155,10 +161,13 @@ help.innerHTML = `
       <li data-help="artworks"></li>
       <li data-help="map"></li>
     </ul>
+    <p class="naiam-help__social"></p>
     <p class="naiam-help__credit"></p>
     <button type="button" class="naiam-header__button" data-action="close-help"></button>
   </div>`;
 container.append(help);
+const followHelp = createFollowLink('naiam-help__follow');
+help.querySelector('.naiam-help__social')!.append(followHelp.element);
 const setHelp = (open: boolean) => {
   help.hidden = !open;
   controls.enabled = !open;
@@ -206,6 +215,11 @@ function renderChrome(): void {
   header.querySelector('[data-action="artists"]')!.textContent = text.nav.artists;
   header.querySelector('[data-action="panel"]')!.textContent = text.nav.access;
   header.querySelector('[data-action="help"]')!.setAttribute('aria-label', text.nav.help);
+  followNav.label.textContent = text.social.follow;
+  followNav.element.setAttribute('aria-label', text.social.followAria(PRIMARY_SOCIAL.name, PRIMARY_SOCIAL.handle));
+  followNav.element.title = text.social.followOn(PRIMARY_SOCIAL.name, PRIMARY_SOCIAL.handle);
+  followHelp.label.textContent = text.social.followOn(PRIMARY_SOCIAL.name, PRIMARY_SOCIAL.handle);
+  followHelp.element.setAttribute('aria-label', text.social.followAria(PRIMARY_SOCIAL.name, PRIMARY_SOCIAL.handle));
   escHint.innerHTML = `${text.hint.escBefore} <kbd>Esc</kbd> ${text.hint.escAfter}`;
   previewBadge.hidden = !previewState;
   if (previewState) {

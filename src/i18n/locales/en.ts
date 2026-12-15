@@ -17,6 +17,11 @@ export const en: Strings = {
     previewHidden: 'Preview — hidden room (not visible to the public)',
     previewRoom: 'Room preview',
   },
+  social: {
+    follow: 'Follow us',
+    followOn: (network, handle) => `Follow us on ${network} ${handle}`,
+    followAria: (network, handle) => `Follow Vanguardiart on ${network}, ${handle} (opens in a new tab)`,
+  },
   help: {
     title: 'How to visit',
     move: '<strong>Move:</strong> W A S D or arrow keys · on touch, the joystick',
