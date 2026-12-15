@@ -2656,8 +2656,8 @@ button.pill[aria-pressed='true']:hover {
   height: 3px;
   background: linear-gradient(90deg, #2ee6c8, #a78bfa);
 }
-.event-bar__text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.event-bar__text-short { display: none; white-space: nowrap; }
+.event-bar__text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.event-bar__text-short { display: none; white-space: nowrap; min-width: 0; }
 .event-bar__button {
   flex: none;
   border-radius: 999px;
