@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="./naiam-logo.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Postulá tu sala — Vanguardiart</title>
+    <meta name="description" content="Cupo abierto para artistas: postulá tus obras y tené tu propia sala en el museo virtual 3D de Vanguardiart." />
+    <link rel="canonical" href="https://vanguardiart.com/artist" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Vanguardiart" />
+    <meta property="og:title" content="Postulá tu sala — Vanguardiart" />
+    <meta property="og:description" content="Cupo abierto para artistas que quieran presentar sus obras y tener su propia sala en Vanguardiart." />
+    <meta property="og:url" content="https://vanguardiart.com/artist" />
+    <meta property="og:image" content="https://vanguardiart.com/og-image-v2.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#07070b" />
+    <style>
+      :root { color-scheme: dark; --bg:#07070b; --panel:#10101a; --panel2:#171724; --line:rgb(167 139 250/.35); --ink:#ececf4; --muted:#a7a7bd; --mint:#2ee6c8; --violet:#a78bfa; --gold:#e8c476; }
+      * { box-sizing:border-box; }
+      body { margin:0; background:radial-gradient(60rem 30rem at 80% -10%, rgb(167 139 250/.18), transparent 60%), radial-gradient(50rem 26rem at -10% 10%, rgb(46 230 200/.12), transparent 55%), var(--bg); color:var(--ink); font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; line-height:1.55; }
+      header { display:flex; align-items:center; gap:.8rem; flex-wrap:wrap; padding:.8rem 1.1rem; border-bottom:1px solid var(--line); }
+      .brand { display:flex; align-items:baseline; gap:.45rem; text-decoration:none; color:var(--ink); }
+      .brand-signature { font-family:'Dancing Script',cursive; font-size:1.9rem; font-weight:600; line-height:1; color:#fff; }
+      .brand-by { color:var(--muted); font-style:italic; font-size:.85rem; }
+      .brand img { height:1.35rem; align-self:center; }
+      header nav { margin-left:auto; display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; }
+      .lang-toggle { display:inline-flex; gap:.15rem; border:1px solid var(--line); border-radius:999px; background:var(--panel2); padding:.18rem; }
+      .lang-toggle button { border:0; padding:.22rem .6rem; font-size:.82rem; color:var(--muted); background:transparent; }
+      .lang-toggle button.is-active { background:var(--mint); color:#04241d; }
+      main { max-width:52rem; margin:0 auto; padding:1.4rem 1.1rem 3rem; display:grid; gap:1.2rem; }
+      .hero h1 { font-size:clamp(1.7rem,5vw,2.5rem); line-height:1.15; margin:.2rem 0 .6rem; }
+      .hero h1 .accent { color:var(--mint); }
+      .hero p { color:var(--muted); margin:.3rem 0; max-width:42rem; }
+      .quota { display:inline-flex; gap:.5rem; align-items:center; border:1px solid rgb(46 230 200/.5); border-radius:999px; padding:.35rem .9rem; font-weight:700; color:#d8fff6; background:rgb(46 230 200/.08); }
+      .quota.full { border-color:rgb(251 191 36/.6); color:#fde68a; background:rgb(251 191 36/.08); }
+      .card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:1.2rem 1.3rem; }
+      .card h2 { margin:.1rem 0 .4rem; font-size:1.15rem; }
+      .muted { color:var(--muted); } .small { font-size:.88rem; }
+      form { display:grid; gap:1.1rem; }
+      .grid { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(13rem,1fr)); }
+      label { display:grid; gap:.3rem; font-size:.92rem; font-weight:600; }
+      label .hint { font-weight:400; color:var(--muted); font-size:.82rem; }
+      input, textarea { background:var(--panel2); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:.6rem .75rem; font:inherit; width:100%; }
+      textarea { min-height:6rem; resize:vertical; }
+      input[type=file] { padding:.5rem .6rem; }
+      .work-slot { border:1px dashed var(--line); border-radius:12px; padding:.9rem; display:grid; gap:.7rem; }
+      .work-slot h3 { margin:0; font-size:.95rem; color:var(--gold); }
+      .terms { display:flex; gap:.6rem; align-items:flex-start; font-weight:400; }
+      .terms input { width:1.25rem; height:1.25rem; margin-top:.15rem; accent-color:var(--mint); flex:none; }
+      button, .button { border:1px solid var(--line); background:var(--panel2); color:var(--ink); border-radius:999px; padding:.55rem 1.1rem; font:inherit; font-weight:700; cursor:pointer; text-decoration:none; display:inline-block; }
+      button.primary { background:var(--mint); border-color:var(--mint); color:#04241d; font-size:1.02rem; padding:.75rem 1.6rem; }
+      button.primary:hover:not(:disabled) { filter:brightness(1.08); }
+      button:disabled { opacity:.45; cursor:not-allowed; }
+      .turnstile-wrap { display:grid; gap:.45rem; justify-items:center; }
+      .turnstile-mount { width:100%; max-width:25rem; min-height:4.1rem; display:flex; justify-content:center; }
+      .form-error { color:#fda4af; font-weight:600; margin:0; }
+      .success { border-color:rgb(46 230 200/.55); }
+      .success h2 { color:var(--mint); }
+      footer { display:flex; align-items:baseline; gap:.45rem; justify-content:center; color:var(--muted); font-size:.88rem; flex-wrap:wrap; }
+      footer .brand-signature { font-size:1.35rem; }
+      footer img { height:1.05rem; align-self:center; }
+      a { color:var(--mint); }
+      [hidden] { display:none !important; }
+      @media (max-width:480px) { main { padding:1rem .8rem 2.5rem; } .card { padding:1rem; } }
+    </style>
+  </head>
+  <body>
+    <div id="artist-app"></div>
+    <script type="module" src="/src/artist/main.ts"></script>
+  </body>
+</html>

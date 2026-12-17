@@ -103,6 +103,15 @@
         .card { padding:1rem; }
         .storage-used { font-size:1.15rem; }
       }
+      .applications-card form { display:grid; gap:.8rem; margin:.8rem 0 1rem; }
+      .application { border-top:1px solid var(--line); padding:1rem 0; display:grid; gap:.45rem; }
+      .application p { margin:0; overflow-wrap:anywhere; }
+      .application-status { font-weight:800; font-size:.82rem; border:1px solid var(--line); border-radius:999px; padding:.12rem .6rem; }
+      .application-status.new { color:var(--mint); border-color:rgb(46 230 200/.55); }
+      .application-status.reviewed { color:#fbbf24; }
+      .application-status.accepted { color:#04241d; background:var(--mint); border-color:var(--mint); }
+      .application-status.rejected { color:#fb7185; }
+      .application select { width:auto; }
       [hidden] { display:none !important; }
       a { color:var(--mint); }
     </style>
