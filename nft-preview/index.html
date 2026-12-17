@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<title>Vanguardiart NFT — Preview funcional testnet</title>
+<meta name="description" content="Preview funcional testnet. Sin dinero real.">
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<style>
+:root{--bg:#07070b;--card:#12121c;--ink:#f5f1e8;--mut:#b9b3a6;--gold:#d9ba7c;--mint:#5eead4;--vio:#a78bfa;--bad:#fca5a5;--ok:#86efac}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.5}
+.banner{background:#f59e0b;color:#111;font-weight:800;text-align:center;padding:10px 14px;position:sticky;top:0;z-index:9}
+.wrap{max-width:1100px;margin:auto;padding:20px 16px 60px}h1{font-size:clamp(28px,5vw,46px);margin:14px 0 6px}h2{margin:0 0 12px;font-size:22px}h3{margin:18px 0 8px}
+.sub{color:var(--mut);max-width:760px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid #2a2a3d;border-radius:16px;padding:16px;margin:14px 0}
+.art{cursor:pointer}.art[aria-selected=true]{outline:2px solid var(--gold)}.thumb{height:130px;border-radius:12px;display:grid;place-items:center;font-size:34px;background:linear-gradient(145deg,#2a2140,#173b38)}
+.badge{display:inline-block;background:#2a2140;color:var(--gold);border:1px solid var(--gold);border-radius:999px;padding:2px 10px;font-size:13px;font-weight:700}
+button{background:var(--gold);color:#111;border:0;border-radius:10px;padding:11px 16px;font-weight:800;cursor:pointer;margin:4px 4px 4px 0}
+button.secondary{background:#23233a;color:var(--ink);border:1px solid #44445f}button:disabled{opacity:.45;cursor:not-allowed}
+input,select,textarea{width:100%;background:#0b0b14;color:var(--ink);border:1px solid #3a3a55;border-radius:10px;padding:10px;margin:4px 0 10px}
+label{font-size:14px;color:var(--mut)} .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:640px){.row{grid-template-columns:1fr}}
+pre{white-space:pre-wrap;word-break:break-word;background:#0b0b14;border:1px solid #2a2a3d;border-radius:12px;padding:14px;max-height:420px;overflow:auto;font-size:13px}
+.splitbar{display:flex;height:26px;border-radius:8px;overflow:hidden;margin:10px 0}.splitbar i{display:block}
+.legend{display:flex;gap:14px;flex-wrap:wrap}.dot{width:12px;height:12px;border-radius:50%;display:inline-block}
+.status{padding:10px 12px;border-radius:10px;background:#0b0b14;border:1px solid #2a2a3d;word-break:break-word}.ok{color:var(--ok)}.warn{color:#fcd34d}.err{color:var(--bad)}
+small{color:var(--mut)} .steps{display:flex;gap:8px;flex-wrap:wrap}.steps span{border:1px solid #3a3a55;border-radius:999px;padding:4px 10px;font-size:13px}
+@media print{.banner,button{display:none}}
+</style></head><body>
+<div class="banner">TESTNET PREVIEW — Sin dinero real · No es producción · Regalías 6% artista + 1% Vanguardiart (split 93/6/1)</div>
+<main class="wrap">
+<p><b>Vanguardiart</b> <small>by Naiam Studio</small></p>
+<h1>NFT opcional, obra por obra</h1>
+<p class="sub">Preview <b>funcional</b>: elegí una obra, generá su contrato, aceptalo, conectá wallet testnet y probá mint → listing → compra. Si no hay factory desplegada configurada, mint/listing/compra corren en <b>demo local claramente marcada</b> (sin transacciones falsas). Con factory configurada, mint es real en testnet.</p>
+<div class="steps"><span>1 Ficha</span><span>2 Modelo</span><span>3 Contrato + aceptación</span><span>4 Wallet</span><span>5 Mint</span><span>6 Listing / compra</span><span>7 Split 93/6/1</span></div>
+
+<section class="card"><h2>1 · Obras (datos de prueba)</h2><div class="grid" id="arts"></div>
+<div id="ficha" class="status" aria-live="polite"></div></section>
+
+<section class="card"><h2>2 · Modelo y generador de contrato</h2>
+<div class="row"><div><label>Modelo NFT</label><select id="model">
+<option value="none">Sin NFT (sin insignia, sin hueco)</option>
+<option value="certificate" selected>Certificado de obra física</option>
+<option value="license">Licencia de obra digital</option>
+<option value="deferred">Mint diferido</option></select></div>
+<div><label>Plantilla versionada</label><select id="tpl"><option>v1.0-testnet</option><option>v0.9-testnet</option></select></div></div>
+<div class="row"><div><label>Artista</label><input id="artist" value="Iván Faleschini (prueba)"></div>
+<div><label>Obra</label><input id="title" value="El despertar Ikira — obra de prueba"></div></div>
+<div class="row"><div><label>Técnica / dimensiones / año</label><input id="tech" value="Óleo sobre lienzo · 100×80 cm · 2026"></div>
+<div><label>Precio testnet</label><input id="price" type="number" step="0.001" value="0.25"></div></div>
+<div class="row"><div><label>Entrega (física) o alcance de licencia (digital)</label><input id="scope" value="Entrega documentada al comprador / licencia de exhibición al holder"></div>
+<div><label>Wallet del artista (se completa al conectar)</label><input id="artistWallet" placeholder="0x…"></div></div>
+<div class="row"><div><label>¿Incluye obra física?</label><select id="phys"><option>Sí, con entrega documentada</option><option>No</option></select></div>
+<div><label>¿Transfiere copyright?</label><select id="copy"><option>No</option><option>Sí, expresamente</option></select></div></div>
+<button id="gen">Generar contrato + hash SHA-256</button>
+<button class="secondary" id="dl" disabled>Descargar contrato (.txt)</button>
+<button class="secondary" onclick="window.print()">Imprimir / guardar PDF</button>
+<pre id="contract">Todavía no generado.</pre>
+<p class="status" id="hashBox">Hash: —</p>
+<label style="display:block;margin:12px 0"><input type="checkbox" id="accept" style="width:auto"> Acepto los términos (clickwrap). Sin aceptación registrada no hay mint. Entiendo que ERC-2981 señala regalías pero no las impone fuera de canales que las respetan, y que transferir el token no transfiere obra física ni copyright salvo pacto expreso.</label>
+<button id="signAccept" disabled>Registrar aceptación (firma wallet si está conectada)</button>
+<div id="acceptLog" class="status">Aceptaciones locales: ninguna.</div></section>
+
+<section class="card"><h2>3 · Wallet testnet</h2>
+<div class="row"><div><label>Red</label><select id="chain">
+<option value="baseSepolia">Base Sepolia (84532) — Reservoir testnet disponible</option>
+<option value="avalancheFuji">Avalanche Fuji (43113) — Reservoir no lista Fuji; Seaport directo</option>
+</select></div><div><label>Estado</label><div class="status" id="walletStatus">Sin conectar. Necesitás una wallet EIP-1193 (ej. MetaMask) con fondos testnet.</div></div></div>
+<button id="connect">Conectar wallet</button><button class="secondary" id="switchChain">Cambiar / agregar red testnet</button>
+<p><small>Seaport 1.6: 0x0000000000000068F116a894984e2DB1123eB395 · OpenSea cerró su testnet: esta preview <b>no</b> promete aparición en OpenSea. Reservoir Base Sepolia: https://api-base-sepolia.reservoir.tools</small></p>
+<button class="secondary" id="reservoirCheck">Probar Reservoir Base Sepolia (lectura pública)</button><span id="reservoirOut"></span></section>
+
+<section class="card"><h2>4 · Configuración de contratos (parametrizada)</h2>
+<p class="sub">Factory del SDK (ERC-721 + ERC-2981, splitter inmutable 6:1, 700 bps). Si el otro agente aún no desplegó, dejalo vacío: el flujo sigue en demo local marcada. Podés pasar <code>?factoryBase=0x…&amp;factoryFuji=0x…&amp;platform=0x…</code></p>
+<div class="row"><div><label>Factory Base Sepolia</label><input id="factoryBase" placeholder="0x… (vacío = demo local)"></div>
+<div><label>Factory Fuji</label><input id="factoryFuji" placeholder="0x… (vacío = demo local)"></div></div>
+<div class="row"><div><label>Recipient plataforma (1%)</label><input id="platform" placeholder="0x…"></div>
+<div><label>Colección ya desplegada (opcional, para mint directo)</label><input id="collection" placeholder="0x…"></div></div>
+<button class="secondary" id="saveCfg">Guardar config en este navegador</button><span id="cfgOut"></span></section>
+
+<section class="card"><h2>5 · Mint</h2>
+<p class="sub">Con factory + wallet + aceptación: despliega colección del artista (<code>deployCollection</code>, 700 bps, pesos 6/1) y mintea con hash de obra, hash legal, versión y modelo. Sin factory: mint <b>DEMO LOCAL</b>.</p>
+<button id="mint">Mintear (testnet real si hay factory; si no, demo local)</button>
+<div class="status" id="mintOut">Sin mint todavía.</div></section>
+
+<section class="card"><h2>6 · Listing, compra y split visible</h2>
+<div class="row"><div><label>Precio de reventa (ETH/AVAX testnet)</label><input id="salePrice" type="number" step="0.001" value="0.25"></div>
+<div><label>Canal</label><select id="channel"><option>Reservoir / Seaport — Base Sepolia</option><option>Seaport directo — Fuji</option><option>Demo local</option></select></div></div>
+<div class="splitbar"><i style="width:93%;background:#4a4368"></i><i style="width:6%;background:var(--gold)"></i><i style="width:1%;background:var(--mint)"></i></div>
+<div class="legend"><span><span class="dot" style="background:#4a4368"></span>Vendedor <b>93%</b> <span id="amtSeller"></span></span>
+<span><span class="dot" style="background:var(--gold)"></span>Artista <b>6%</b> <span id="amtArtist"></span></span>
+<span><span class="dot" style="background:var(--mint)"></span>Vanguardiart <b>1%</b> <span id="amtPlatform"></span></span></div>
+<p><small>Nota honesta: en marketplaces externos puede sumarse la comisión del marketplace (ej. 1% OpenSea en mainnet ⇒ deducción total 8% sobre el vendedor). Aquí se muestra el split de regalías 93/6/1.</small></p>
+<button id="list">Crear listing</button><button id="buy" disabled>Comprar (testnet/demo según config)</button>
+<div class="status" id="tradeOut">Sin listing.</div>
+<h3>Ledger de split</h3><div class="status" id="ledger">Vacío.</div></section>
+
+<section class="card"><h2>Disclosure</h2><ul>
+<li>Curaduría centralizada, dinero descentralizado: Naiam no custodia fondos ni llaves, no mintea ni firma por terceros, sin pausa ni upgrade.</li>
+<li>Regalía contractual 6% + 1% en Argentina/Córdoba; no es droit de suite legal ni garantía en cada reventa.</li>
+<li>Plantillas de preview: deben validarse por abogado antes de mainnet. Nada de esto es dinero real.</li>
+<li>Estado guardado solo en este navegador (localStorage). No se escribe D1/KV de producción.</li></ul>
+<button class="secondary" id="reset">Borrar estado local de preview</button></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const CHAINS={baseSepolia:{id:84532,hex:'0x14a34',name:'Base Sepolia',rpc:'https://sepolia.base.org',explorer:'https://sepolia.basescan.org',sym:'ETH'},
+avalancheFuji:{id:43113,hex:'0xa869',name:'Avalanche Fuji C-Chain',rpc:'https://api.avax-test.network/ext/bc/C/rpc',explorer:'https://explorer-test.avax.network/c-chain',sym:'AVAX'}};
+const ARTS=[
+ {t:'Obra sin NFT',a:'Artista de prueba A',state:'none',icon:'🖼️',desc:'Se expone y vende sin NFT. La ficha no muestra insignia ni hueco.'},
+ {t:'El despertar Ikira (prueba)',a:'Iván Faleschini',state:'certificate',icon:'🏛️',desc:'Obra física + NFT-certificado de autenticidad/procedencia.'},
+ {t:'Obra digital (prueba)',a:'Artista de prueba B',state:'license',icon:'✨',desc:'Obra digital + NFT-licencia al holder.'},
+ {t:'Mint diferido (prueba)',a:'Artista de prueba C',state:'deferred',icon:'⏳',desc:'NFT previsto, todavía no minteado.'}];
+const BADGE={certificate:'NFT · Certificado físico',license:'NFT · Licencia digital',deferred:'NFT · Mint diferido'};
+let sel=1, account=null, contractText='', contractHash='', minted=null, listing=null;
+function renderArts(){$('arts').innerHTML=ARTS.map((x,i)=>`<article class="card art" tabindex="0" aria-selected="${i===sel}" data-i="${i}"><div class="thumb">${x.icon}</div><h3>${x.t}</h3><p>${x.a}</p>${BADGE[x.state]?`<span class="badge">${BADGE[x.state]}</span>`:''}<p><small>${x.desc}</small></p></article>`).join('');
+ document.querySelectorAll('.art').forEach(el=>el.onclick=()=>{sel=+el.dataset.i;$('model').value=ARTS[sel].state;$('title').value=ARTS[sel].t;$('artist').value=ARTS[sel].a;renderArts();});
+ const x=ARTS[sel];$('ficha').innerHTML=`<b>Ficha:</b> ${x.t} — ${x.a}<br>${BADGE[x.state]?`<span class="badge">${BADGE[x.state]}</span> Regalía reventa: <b>6% artista · 1% Vanguardiart</b>`:'Sin NFT: sin insignia, sin placeholder, sin hueco.'}<br><small>${x.desc}</small>`;}
+renderArts();
+async function sha256(s){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return '0x'+[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}
+$('gen').onclick=async()=>{const m=$('model').value;
+ contractText=`VANGUARDIART — CONTRATO DE PREVIEW TESTNET (plantilla ${$('tpl').value}, pendiente validación legal)\n\nArtista: ${$('artist').value}\nWallet artista: ${$('artistWallet').value||'(sin conectar)'}\nObra: ${$('title').value}\nDatos: ${$('tech').value}\nModelo: ${m==='certificate'?'Certificado de obra física':m==='license'?'Licencia de obra digital':m==='deferred'?'Mint diferido':'Sin NFT'}\nPrecio testnet: ${$('price').value}\nEntrega/licencia: ${$('scope').value}\nIncluye obra física: ${$('phys').value}\nTransfiere copyright: ${$('copy').value}\nRegalías reventa: 6% artista + 1% Vanguardiart (700 bps al splitter, pesos 6:1; split de venta 93/6/1).\nERC-2981 señala regalías, no las impone fuera de canales que las respetan.\nTransferir el token no transfiere obra física ni copyright salvo pacto expreso.\nNaiam no custodia fondos ni llaves; el artista mintea y firma desde su wallet.\nFecha: ${new Date().toISOString()}`;
+ contractHash=await sha256(contractText);$('contract').textContent=contractText;
+ $('hashBox').innerHTML=`Hash SHA-256 del contrato: <b>${contractHash}</b> · Plantilla ${$('tpl').value}`;$('dl').disabled=false;$('signAccept').disabled=!$('accept').checked;};
+$('accept').onchange=()=>$('signAccept').disabled=!($('accept').checked&&contractHash);
+$('dl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([contractText+'\n\nHash: '+contractHash],{type:'text/plain'}));a.download='vanguardiart-contrato-preview.txt';a.click();};
+function logAccept(entry){const k='vg-nft-acceptances';const arr=JSON.parse(localStorage.getItem(k)||'[]');arr.push(entry);localStorage.setItem(k,JSON.stringify(arr));renderAccept();}
+function renderAccept(){const arr=JSON.parse(localStorage.getItem('vg-nft-acceptances')||'[]');$('acceptLog').innerHTML=arr.length?arr.map(e=>`✅ ${e.at} · ${e.model} · hash ${e.hash.slice(0,18)}… · ${e.signature?'firma wallet '+e.signature.slice(0,18)+'…':'aceptación local (sin wallet)'}`).join('<br>'):'Aceptaciones locales: ninguna.';}
+renderAccept();
+$('signAccept').onclick=async()=>{if(!contractHash)return alert('Generá el contrato primero.');
+ let sig=null;if(account&&window.ethereum){try{sig=await window.ethereum.request({method:'personal_sign',params:[`Acepto contrato Vanguardiart preview ${$('tpl').value} hash ${contractHash}`,account]});}catch(e){return alert('Firma rechazada: '+e.message);}}
+ logAccept({at:new Date().toISOString(),model:$('model').value,hash:contractHash,account,signature:sig});};
+async function refreshWallet(){if(!window.ethereum)return;$('walletStatus').textContent='Wallet detectada. Conectá para ver cuenta/red/saldo.';}
+refreshWallet();
+$('connect').onclick=async()=>{if(!window.ethereum)return $('walletStatus').innerHTML='<span class="err">No se detectó wallet EIP-1193 en este navegador. Instalá MetaMask o abrí en el navegador de tu wallet. El resto del flujo demo local sigue disponible.</span>';
+ try{const acc=await window.ethereum.request({method:'eth_requestAccounts'});account=acc[0];$('artistWallet').value=account;
+  const cid=parseInt(await window.ethereum.request({method:'eth_chainId'}),16);
+  const bal=await window.ethereum.request({method:'eth_getBalance',params:[account,'latest']});
+  $('walletStatus').innerHTML=`Conectada: <b>${account}</b><br>Chain ID: ${cid} ${cid===CHAINS[$('chain').value].id?'<span class="ok">(red elegida ✓)</span>':'<span class="warn">(distinta de la elegida: usá Cambiar red)</span>'}<br>Saldo: ${(parseInt(bal,16)/1e18).toFixed(6)} (unidad nativa testnet)`;
+ }catch(e){$('walletStatus').innerHTML='<span class="err">Conexión rechazada: '+e.message+'</span>';}};
+$('switchChain').onclick=async()=>{if(!window.ethereum)return alert('Sin wallet detectada.');const c=CHAINS[$('chain').value];
+ try{await window.ethereum.request({method:'wallet_switchEthereumChain',params:[{chainId:c.hex}]});}
+ catch(e){if(e.code===4902){await window.ethereum.request({method:'wallet_addEthereumChain',params:[{chainId:c.hex,chainName:c.name,rpcUrls:[c.rpc],blockExplorerUrls:[c.explorer],nativeCurrency:{name:c.sym,symbol:c.sym,decimals:18}}]});}else alert(e.message);}
+ if(account)$('connect').click();};
+$('reservoirCheck').onclick=async()=>{$('reservoirOut').textContent=' Consultando…';
+ try{const r=await fetch('https://api-base-sepolia.reservoir.tools/collections/v7?limit=1');$('reservoirOut').innerHTML=` Reservoir Base Sepolia respondió HTTP ${r.status} (lectura pública, sin API key puede limitar).`;}
+ catch(e){$('reservoirOut').textContent=' No se pudo consultar Reservoir desde el navegador (CORS/red): '+e.message;}};
+// config
+const qs=new URLSearchParams(location.search);
+for(const [id,key] of [['factoryBase','factoryBase'],['factoryFuji','factoryFuji'],['platform','platform'],['collection','collection']]){
+ $(id).value=qs.get(key)||localStorage.getItem('vg-'+id)||'';}
+$('saveCfg').onclick=()=>{for(const id of ['factoryBase','factoryFuji','platform','collection'])localStorage.setItem('vg-'+id,$(id).value.trim());$('cfgOut').textContent=' Guardada localmente.';};
+function accepted(){return JSON.parse(localStorage.getItem('vg-nft-acceptances')||'[]').some(e=>e.hash===contractHash);}
+const FACTORY_ABI=['function deployCollection(string,string,address,uint256,uint256,uint96,string) returns (address,address)','event CollectionCreated(address indexed artist,address indexed collection,address indexed splitter,address platform,uint96 royaltyBps,uint256 artistWeight,uint256 platformWeight)'];
+const COLLECTION_ABI=['function mint(address,string,bytes32,bytes32,string,uint8) returns (uint256)'];
+$('mint').onclick=async()=>{const m=$('model').value;
+ if(m==='none')return $('mintOut').innerHTML='Esta obra es <b>sin NFT</b>: no se mintea nada y la ficha queda sin insignia.';
+ if(m==='deferred')return $('mintOut').innerHTML='<b>Mint diferido:</b> queda registrado el estado, sin mint ahora. Cambiá el modelo a certificado/licencia para probar el mint.';
+ if(!contractHash||!accepted())return $('mintOut').innerHTML='<span class="warn">Falta generar contrato y registrar aceptación. Sin aceptación no hay mint.</span>';
+ const chainKey=$('chain').value,factory=$(chainKey==='baseSepolia'?'factoryBase':'factoryFuji').value.trim(),platform=$('platform').value.trim();
+ const artworkHash=await sha256($('title').value+$('tech').value);
+ if(factory&&account&&window.ethereum&&window.ethers){
+   if(!platform)return $('mintOut').innerHTML='<span class="err">Falta recipient plataforma (1%).</span>';
+   try{$('mintOut').textContent='Enviando transacciones testnet reales… confirmá en tu wallet.';
+    const provider=new ethers.BrowserProvider(window.ethereum);const signer=await provider.getSigner();
+    let collectionAddr=$('collection').value.trim();
+    if(!collectionAddr){const f=new ethers.Contract(factory,FACTORY_ABI,signer);
+      const tx=await f.deployCollection('Vanguardiart Preview','VGP',platform,6,1,700,'');const rc=await tx.wait();
+      for(const log of rc.logs){try{const p=f.interface.parseLog(log);if(p&&p.name==='CollectionCreated')collectionAddr=p.args.collection;}catch(_){}}
+      $('collection').value=collectionAddr;$('saveCfg').click();}
+    const col=new ethers.Contract(collectionAddr,COLLECTION_ABI,signer);
+    const uri='data:application/json,'+encodeURIComponent(JSON.stringify({name:$('title').value,description:'Vanguardiart testnet preview',attributes:[{trait_type:'model',value:m},{trait_type:'legalHash',value:contractHash}]}));
+    const tx2=await col.mint(account,uri,artworkHash,contractHash,$('tpl').value,m==='certificate'?0:1);const rc2=await tx2.wait();
+    minted={real:true,collection:collectionAddr,tx:rc2.hash,chain:chainKey};
+    $('mintOut').innerHTML=`<span class="ok">Mint testnet REAL ✓</span><br>Colección: ${collectionAddr}<br>Tx: <a href="${CHAINS[chainKey].explorer}/tx/${rc2.hash}" target="_blank" rel="noopener">${rc2.hash}</a>`;
+   }catch(e){$('mintOut').innerHTML='<span class="err">Mint testnet falló/rechazado: '+(e.shortMessage||e.message)+'</span>';return;}
+ }else{
+   minted={real:false,id:'DEMO-'+Date.now(),chain:chainKey,model:m,artworkHash,legalHash:contractHash};
+   $('mintOut').innerHTML=`<span class="warn"><b>Mint DEMO LOCAL</b> (no es una transacción, no hay token on-chain).</span><br>ID demo: ${minted.id}<br>Modelo: ${m} · Red elegida: ${CHAINS[chainKey].name}<br>Artwork hash: ${artworkHash}<br>Legal hash: ${contractHash}<br><small>Para mint real: conectá wallet, configurá factory desplegada + recipient plataforma y repetí.</small>`;}
+ localStorage.setItem('vg-nft-minted',JSON.stringify(minted));};
+function amounts(){const p=parseFloat($('salePrice').value||0);$('amtSeller').textContent='= '+(p*.93).toFixed(4);$('amtArtist').textContent='= '+(p*.06).toFixed(4);$('amtPlatform').textContent='= '+(p*.01).toFixed(4);return p;}
+$('salePrice').oninput=amounts;amounts();
+$('list').onclick=()=>{if(!minted)return $('tradeOut').innerHTML='<span class="warn">Primero minteá (real o demo).</span>';
+ listing={price:amounts(),channel:$('channel').value,real:!!minted.real,at:new Date().toISOString()};
+ $('tradeOut').innerHTML=minted.real?`Listing preparado para <b>${listing.channel}</b> a ${listing.price}. La firma de orden Seaport/Reservoir se completa con la colección real; esta preview no firma órdenes en tu nombre.`:`<span class="warn"><b>Listing DEMO LOCAL</b></span> a ${listing.price} vía ${listing.channel} (sin orden on-chain).`;
+ $('buy').disabled=false;};
+$('buy').onclick=()=>{if(!listing)return;const p=listing.price;
+ const rows=[['Vendedor 93%',p*.93],['Artista 6%',p*.06],['Vanguardiart 1%',p*.01]];
+ $('ledger').innerHTML=(listing.real?'<b>Compra testnet:</b> el split lo liquida Seaport + splitter on-chain al ejecutar la orden firmada.<br>':'<span class="warn"><b>Compra DEMO LOCAL</b> (sin movimiento de fondos).</span><br>')+rows.map(r=>`${r[0]}: <b>${r[1].toFixed(6)}</b>`).join('<br>')+`<br>Total: ${p.toFixed(6)} · ${new Date().toLocaleString()}`;
+ $('tradeOut').innerHTML+='<br>Compra registrada en el ledger de abajo.';$('buy').disabled=true;};
+$('reset').onclick=()=>{Object.keys(localStorage).filter(k=>k.startsWith('vg-')).forEach(k=>localStorage.removeItem(k));location.reload();};
+</script></body></html>
