@@ -80,6 +80,15 @@
       .artist-photo__img--small { width:2.6rem; height:2.6rem; }
       .artist-photo input[type=file] { width:auto; max-width:100%; }
       .artist-name-row { display:flex; align-items:center; gap:.6rem; }
+      .share-room { display:grid; gap:.55rem; margin:.9rem 0; padding:1rem; border:1px solid rgb(46 230 200/.4); border-radius:14px; background:var(--panel2); }
+      .share-room p { margin:0; }
+      .share-room__warning { border:1px solid rgb(251 191 36/.6); border-radius:10px; padding:.6rem .8rem; background:rgb(69 42 4/.55); color:#fde68a; font-weight:600; font-size:.92rem; }
+      .share-room__link input { flex:1 1 14rem; min-width:0; font-size:.88rem; }
+      .share-room__actions .button, .share-room__actions button { flex:0 1 auto; text-align:center; }
+      .share-room__qr { display:grid; gap:.6rem; justify-items:start; }
+      .share-room__qr-image { width:min(15rem,100%); border-radius:12px; overflow:hidden; background:#fff; line-height:0; }
+      .share-room__qr-image svg { width:100%; height:auto; display:block; }
+      .share-room__status { color:var(--mint); font-weight:600; min-height:1.2em; }
       .room-status.published { color:var(--mint); }
       .room-status.hidden-room { color:#fbbf24; }
       .buy-chip { display:inline-flex; align-items:center; gap:.45rem; align-self:start; border:1px solid rgb(46 230 200/.55); border-radius:999px; padding:.3rem .75rem; color:#d8fff6; text-decoration:none; font-weight:700; font-size:.88rem; }

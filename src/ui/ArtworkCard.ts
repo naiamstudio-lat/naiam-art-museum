@@ -221,7 +221,10 @@ function sourceLink(source: string | undefined): string {
   if (!source) return '';
   let host: string;
   try {
-    host = new URL(source).hostname;
+    const url = new URL(source);
+    // Only https links are rendered clickable (never javascript:/data:).
+    if (url.protocol !== 'https:') return '';
+    host = url.hostname;
   } catch {
     return '';
   }

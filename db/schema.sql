@@ -16,8 +16,10 @@ CREATE TABLE IF NOT EXISTS artists (
   max_upload_mb REAL,          -- per-artist override, NULL = global default
   exhibition_title TEXT,       -- optional, shown on the room title panel
   is_published INTEGER NOT NULL DEFAULT 0, -- 0 = hidden from visitors until admin publishes
-  photo_key TEXT               -- artist profile photo object key (R2/KV), NULL = none
+  photo_key TEXT,              -- artist profile photo object key (R2/KV), NULL = none
+  slug TEXT                    -- stable direct-link slug: /room/<slug>, assigned once, never edited
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_artists_slug ON artists(slug);
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,

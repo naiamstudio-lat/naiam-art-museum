@@ -132,13 +132,16 @@ export class RoomManager {
    * Costruisce la prima sala e quelle vicine, poi aspetta gli shader e le immagini della prima.
    * `onProgress` riceve quanti di questi passi sono finiti: uno per immagine, più uno per gli shader.
    */
-  async enter(onProgress: (done: number, total: number) => void): Promise<void> {
+  async enter(onProgress: (done: number, total: number) => void, startIndex = 0): Promise<void> {
     const slots = this.slots;
     if (slots.length === 0) return;
-    const first = slots[0];
+    // Direct room link (/room/<slug>): build around the requested room,
+    // not always the first one.
+    const start = Math.min(Math.max(startIndex, 0), slots.length - 1);
+    const first = slots[start];
     // Si costruisce subito tutto quello che si vede dalla prima sala, così gli shader si compilano insieme.
     // Le immagini della prima sala arrivano intanto; quelle delle vicine dopo, senza farla aspettare.
-    this.arrange(0);
+    this.arrange(start);
     let images = 0;
     let total = first.artworks!.children.length;
     let compiled = false;
@@ -156,7 +159,7 @@ export class RoomManager {
       }),
     ]);
     // Se nel frattempo è stato scelto un altro percorso, ci pensa la sua chiamata a enter.
-    if (this.slots === slots) this.setCurrent(0);
+    if (this.slots === slots) this.setCurrent(start);
   }
 
   /**

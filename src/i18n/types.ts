@@ -19,6 +19,34 @@ export interface Strings {
     emptyMuseum: string;
     previewHidden: string;
     previewRoom: string;
+    /** Direct room link (/room/<slug>) for a hidden/unknown room. */
+    roomUnavailable: string;
+    roomUnavailableClose: string;
+  };
+  /** Share-this-room block in the panel (copy / WhatsApp / Telegram /
+   *  phone share sheet / QR) for the direct room link. */
+  share: {
+    title: string;
+    lead: string;
+    linkLabel: string;
+    copy: string;
+    copied: string;
+    copyFailed: string;
+    whatsapp: string;
+    telegram: string;
+    native: string;
+    nativeHelp: string;
+    nativeFallbackCopied: string;
+    openRoom: string;
+    showQr: string;
+    hideQr: string;
+    qrAlt: (url: string) => string;
+    downloadQr: string;
+    hiddenWarning: string;
+    messageWithTitle: (exhibition: string, artist: string) => string;
+    messageArtistOnly: (artist: string) => string;
+    shareTitleWithTitle: (exhibition: string, artist: string) => string;
+    shareTitleArtistOnly: (artist: string) => string;
   };
   /** "Follow us" social buttons (navbar, event popup, help). */
   social: {

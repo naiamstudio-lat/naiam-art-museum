@@ -19,6 +19,12 @@ export interface ArtistRoom {
   /** Optional exhibition title shown on the room's central title panel. */
   exhibitionTitle?: string;
   /**
+   * Stable share slug for the direct room link
+   * (https://vanguardiart.com/room/<slug>), assigned server-side once
+   * and never changed by later title/name edits.
+   */
+  slug?: string;
+  /**
    * Optional artist profile photo URL, shown on the central sign to the
    * right of the two-line artist name. Absent = nothing is shown in its
    * place (no placeholder, no gap).

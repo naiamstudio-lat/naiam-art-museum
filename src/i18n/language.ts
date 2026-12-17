@@ -105,7 +105,10 @@ export function onLanguageChange(listener: (language: Language) => void): void {
 export async function detectCountryLanguage(): Promise<void> {
   if (manualChoice) return;
   try {
-    const response = await fetch(new URL('api/locale', location.href), {
+    // document.baseURI, not location.href: on a direct room link
+    // (/room/<slug>) the page carries <base href="/">, so the API still
+    // resolves at the site root instead of /room/api/locale.
+    const response = await fetch(new URL(`${import.meta.env.BASE_URL}api/locale`, document.baseURI), {
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(4000),
     });

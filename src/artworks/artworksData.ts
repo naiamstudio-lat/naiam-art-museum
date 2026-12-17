@@ -87,7 +87,10 @@ export async function loadCatalog(): Promise<MuseumCatalog> {
     headers: { accept: 'application/json' },
     credentials: 'same-origin',
     cache: 'no-store',
-    signal: AbortSignal.timeout(8000),
+    // Generous: a shared room link is often a cold first visit on a
+    // phone, and the 3D scene is compiling shaders on the main thread
+    // while this fetch resolves.
+    signal: AbortSignal.timeout(20000),
   });
   if (!response.ok) throw new Error(`catalog API ${response.status}`);
   const data = (await response.json()) as {
@@ -123,8 +126,9 @@ function parseArtists(value: unknown): ArtistRoom[] {
       color: isText(fields.color) ? fields.color : '#2ee6c8',
       wall: isText(fields.wall) ? fields.wall : '#26262f',
       exhibitionTitle: isText(fields.exhibitionTitle) ? fields.exhibitionTitle : undefined,
-      photo: isText(fields.photo)
-        ? /^(https?:\/\/|\/)/.test(fields.photo)
+      slug: isText(fields.slug) ? fields.slug : undefined,
+      photo: isText(fields.photo) && isSafeImageUrl(fields.photo)
+        ? /^https:\/\//.test(fields.photo) || fields.photo.startsWith('/')
           ? fields.photo
           : import.meta.env.BASE_URL + fields.photo
         : undefined,
@@ -148,9 +152,12 @@ function parseArtworks(raw: unknown, artistIds: readonly string[]): Artwork[] {
     }
     const artwork = withTexts(entry as CatalogArtwork);
     // Seed image paths are relative to the site base; API paths (/api/images/…)
-    // and absolute URLs are used as-is.
-    if (artwork.image && !/^(https?:\/\/|\/)/.test(artwork.image)) artwork.image = import.meta.env.BASE_URL + artwork.image;
-    if (artwork.thumb && !/^(https?:\/\/|\/)/.test(artwork.thumb)) artwork.thumb = import.meta.env.BASE_URL + artwork.thumb;
+    // and absolute https URLs are used as-is. Any other scheme
+    // (javascript:, data:, protocol-relative //host) is dropped.
+    if (artwork.image && !isSafeImageUrl(artwork.image)) artwork.image = undefined;
+    if (artwork.thumb && !isSafeImageUrl(artwork.thumb)) artwork.thumb = undefined;
+    if (artwork.image && !/^https:\/\//.test(artwork.image) && !artwork.image.startsWith('/')) artwork.image = import.meta.env.BASE_URL + artwork.image;
+    if (artwork.thumb && !/^https:\/\//.test(artwork.thumb) && !artwork.thumb.startsWith('/')) artwork.thumb = import.meta.env.BASE_URL + artwork.thumb;
     ids.add(artwork.id);
     artworks.push(artwork);
   });
@@ -253,6 +260,13 @@ function findStopProblem(stop: unknown): string | null {
   if (!isText(fields.text)) return 'manca "text"';
   if (fields.textEn !== undefined && typeof fields.textEn !== 'string') return '"textEn" deve essere un testo';
   return null;
+}
+
+/** https, site-relative (/...) or plain relative path; nothing else. */
+function isSafeImageUrl(value: string): boolean {
+  if (value.startsWith('//')) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return /^https:\/\//i.test(value);
+  return true;
 }
 
 function isText(value: unknown): value is string {

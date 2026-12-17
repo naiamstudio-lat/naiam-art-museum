@@ -136,6 +136,28 @@ previewBadge.hidden = true;
 container.append(previewBadge);
 let previewState: { roomId: string; isPublished: boolean } | undefined;
 
+// Direct room link (/room/<slug>): the slug the visitor asked for, from
+// the server-injected meta marker (functions/room) or the path itself.
+// Resolved against the published catalog once it loads: a published room
+// spawns the visitor inside it; a hidden/unknown slug never exposes that
+// room — the visitor lands in the museum with a clear notice instead.
+const requestedRoomSlug =
+  document.querySelector<HTMLMetaElement>('meta[name="vanguardiart-room"]')?.content?.trim() ||
+  location.pathname.match(/^\/room\/([^/]+)\/?$/)?.[1] ||
+  undefined;
+let roomUnavailable = false;
+let roomDocumentTitle: string | undefined;
+const roomNotice = document.createElement('div');
+roomNotice.className = 'room-notice';
+roomNotice.hidden = true;
+roomNotice.setAttribute('role', 'status');
+roomNotice.innerHTML = '<p></p><button type="button"></button>';
+container.append(roomNotice);
+roomNotice.querySelector('button')!.addEventListener('click', () => {
+  roomUnavailable = false;
+  renderChrome();
+});
+
 const loading = document.createElement('div');
 loading.className = 'naiam-loading';
 loading.setAttribute('role', 'status');
@@ -211,7 +233,14 @@ const HELP_CREDIT = {
 /** Navbar, help and directory chrome in the current language (ES/EN). */
 function renderChrome(): void {
   const text = t();
-  document.title = text.page.title;
+  document.title = roomDocumentTitle ?? text.page.title;
+  roomNotice.hidden = !roomUnavailable;
+  if (roomUnavailable) {
+    roomNotice.querySelector('p')!.textContent = text.nav.roomUnavailable;
+    const close = roomNotice.querySelector('button')!;
+    close.textContent = '×';
+    close.setAttribute('aria-label', text.nav.roomUnavailableClose);
+  }
   header.querySelector('[data-action="artists"]')!.textContent = text.nav.artists;
   header.querySelector('[data-action="panel"]')!.textContent = text.nav.access;
   header.querySelector('[data-action="help"]')!.setAttribute('aria-label', text.nav.help);
@@ -246,11 +275,24 @@ function renderChrome(): void {
 renderChrome();
 void detectCountryLanguage();
 
-/** Build every artist room and place the visitor at the entrance of the first one. */
+/** Build every artist room and place the visitor at the entrance of the
+ *  requested room (direct link) or of the first published one. */
 async function createMuseum(): Promise<void> {
   const plans = planRooms(catalog, artistRooms, settings.visit.perRoom);
   rooms.plan(plans);
-  const { position, lookAt } = rooms.start;
+  const requestedIndex = requestedRoomSlug
+    ? plans.findIndex((plan) => plan.artist.slug === requestedRoomSlug)
+    : -1;
+  if (requestedRoomSlug && requestedIndex < 0) roomUnavailable = true;
+  const startIndex = requestedIndex >= 0 ? requestedIndex : 0;
+  if (requestedIndex >= 0) {
+    const artist = plans[requestedIndex].artist;
+    const exhibition = artist.exhibitionTitle?.trim();
+    const name = artist.name[language()];
+    roomDocumentTitle = exhibition ? `${exhibition} — ${name} · Vanguardiart` : `${name} · Vanguardiart`;
+  }
+  renderChrome();
+  const { position, lookAt } = rooms.startOf(startIndex);
   museum.camera.position.set(position.x, settings.camera.eyeHeight, position.z);
   museum.camera.lookAt(lookAt.x, settings.camera.eyeHeight, lookAt.z);
   prefetchImages(plans.flatMap((plan) => plan.artworks.flatMap((artwork) => artwork.image ?? [])));
@@ -291,7 +333,7 @@ async function createMuseum(): Promise<void> {
     return item;
   }));
 
-  await rooms.enter(() => {});
+  await rooms.enter(() => {}, startIndex);
   loading.remove();
   mobileOnboarding.maybeShow();
   eventPromo.museumReady();
@@ -433,6 +475,10 @@ loadCatalog()
     previewState = preview;
     renderChrome();
     if (artists.length === 0 || artworks.length === 0) {
+      if (requestedRoomSlug) {
+        roomUnavailable = true;
+        renderChrome();
+      }
       loading.innerHTML = `<p>${t().nav.emptyMuseum}</p>`;
       return undefined;
     }

@@ -14,6 +14,7 @@ import { formatPrice, marketplaceOf, PRICE_CURRENCIES } from '../marketplace';
 import { detectCountryLanguage, language, locale, onLanguageChange } from '../i18n/language';
 import { createLanguageToggle } from '../i18n/LanguageToggle';
 import { t } from '../i18n/strings';
+import { encode as encodeQr, renderSVG as renderQrSvg } from 'uqr';
 
 interface Artist {
   id: string;
@@ -26,6 +27,8 @@ interface Artist {
   exhibitionTitle?: string;
   photo?: string;
   isPublished?: boolean;
+  /** Stable direct-link slug: https://vanguardiart.com/room/<slug>. */
+  slug?: string;
 }
 
 interface LimitsInfo {
@@ -252,6 +255,158 @@ function previewRoomLink(artistId: string): HTMLAnchorElement {
   link.rel = 'noopener';
   return link;
 }
+
+/** Canonical public URL of a room's direct link, whatever host the panel
+ *  itself was opened on (pages.dev, legacy subdomain, ...). */
+function roomShareUrl(artist: Artist): string | null {
+  return artist.slug ? `https://vanguardiart.com/room/${artist.slug}` : null;
+}
+
+async function copyText(text: string, input: HTMLInputElement): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    input.focus();
+    input.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    }
+  }
+}
+
+/** Downloadable QR PNG (1024px, white quiet zone) for print/social. */
+function downloadQrPng(url: string, slug: string): void {
+  const qr = encodeQr(url, { ecc: 'M', border: 4 });
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, size, size);
+  context.fillStyle = '#000000';
+  const cell = size / qr.size;
+  qr.data.forEach((row, y) => {
+    row.forEach((dark, x) => {
+      if (dark) context.fillRect(Math.floor(x * cell), Math.floor(y * cell), Math.ceil(cell), Math.ceil(cell));
+    });
+  });
+  canvas.toBlob((blob) => {
+    if (!blob) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `vanguardiart-${slug}-qr.png`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+  }, 'image/png');
+}
+
+/**
+ * Share-this-room block: direct link with copy, WhatsApp, Telegram, the
+ * phone share sheet (the way to Instagram and every other app; falls
+ * back to copying where navigator.share is unavailable) and a QR code
+ * to show or download. Shown for the artist's own room and, for the
+ * admin, on every room. A hidden room carries a visible warning that
+ * the link does not work publicly until the room is published.
+ */
+function shareRoomBlock(artist: Artist): HTMLElement | null {
+  const url = roomShareUrl(artist);
+  if (!url || !artist.slug) return null;
+  const text = t().share;
+  const exhibition = artist.exhibitionTitle?.trim();
+  const message = exhibition
+    ? text.messageWithTitle(exhibition, artist.name)
+    : text.messageArtistOnly(artist.name);
+  const shareTitle = exhibition
+    ? text.shareTitleWithTitle(exhibition, artist.name)
+    : text.shareTitleArtistOnly(artist.name);
+
+  const block = el('div', undefined, 'share-room');
+  block.append(el('strong', text.title));
+  block.append(el('p', text.lead, 'muted small'));
+  if (!artist.isPublished) {
+    const warning = el('p', text.hiddenWarning, 'share-room__warning');
+    warning.setAttribute('role', 'note');
+    block.append(warning);
+  }
+
+  const status = el('p', '', 'share-room__status small');
+  status.setAttribute('aria-live', 'polite');
+
+  const linkRow = el('div', undefined, 'row share-room__link');
+  const input = el('input');
+  input.type = 'text';
+  input.readOnly = true;
+  input.value = url;
+  input.setAttribute('aria-label', text.linkLabel);
+  input.addEventListener('click', () => input.select());
+  const copy = el('button', text.copy, 'primary');
+  copy.type = 'button';
+  copy.addEventListener('click', async () => {
+    status.textContent = (await copyText(url, input)) ? text.copied : text.copyFailed;
+  });
+  linkRow.append(input, copy);
+  block.append(linkRow);
+
+  const actions = el('div', undefined, 'row share-room__actions');
+  const whatsapp = el('a', text.whatsapp, 'button');
+  whatsapp.href = `https://wa.me/?text=${encodeURIComponent(`${message} ${url}`)}`;
+  whatsapp.target = '_blank';
+  whatsapp.rel = 'noopener';
+  const telegram = el('a', text.telegram, 'button');
+  telegram.href = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(message)}`;
+  telegram.target = '_blank';
+  telegram.rel = 'noopener';
+  const native = el('button', text.native);
+  native.type = 'button';
+  native.addEventListener('click', async () => {
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: shareTitle, text: message, url });
+        return;
+      } catch (error) {
+        // The visitor closed the share sheet: not an error, no fallback.
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+      }
+    }
+    status.textContent = (await copyText(url, input)) ? text.nativeFallbackCopied : text.copyFailed;
+  });
+  const open = el('a', text.openRoom, 'button');
+  open.href = url;
+  open.target = '_blank';
+  open.rel = 'noopener';
+
+  const qrBox = el('div', undefined, 'share-room__qr');
+  qrBox.hidden = true;
+  const qrImage = el('div', undefined, 'share-room__qr-image');
+  qrImage.setAttribute('role', 'img');
+  qrImage.setAttribute('aria-label', text.qrAlt(url));
+  qrImage.innerHTML = renderQrSvg(url, { ecc: 'M', border: 4 });
+  const download = el('button', text.downloadQr);
+  download.type = 'button';
+  download.addEventListener('click', () => downloadQrPng(url, artist.slug!));
+  qrBox.append(qrImage, download);
+
+  const toggleQr = el('button', text.showQr);
+  toggleQr.type = 'button';
+  toggleQr.setAttribute('aria-expanded', 'false');
+  toggleQr.addEventListener('click', () => {
+    qrBox.hidden = !qrBox.hidden;
+    toggleQr.textContent = qrBox.hidden ? text.showQr : text.hideQr;
+    toggleQr.setAttribute('aria-expanded', String(!qrBox.hidden));
+  });
+
+  actions.append(whatsapp, telegram, native, open, toggleQr);
+  block.append(actions);
+  block.append(el('p', text.nativeHelp, 'muted small'));
+  block.append(qrBox, status);
+  return block;
+}
+
 
 /**
  * Artist profile photo upload (own room for artists, any room for the
@@ -587,6 +742,8 @@ function myRoomCard(): HTMLElement {
     ),
   );
   card.append(previewRoomLink(mine.id));
+  const share = shareRoomBlock(mine);
+  if (share) card.append(share);
   card.append(artistPhotoBlock(mine));
   if (myLimits) {
     card.append(
@@ -882,6 +1039,8 @@ function artistsCard(): HTMLElement {
       render();
     });
     box.append(field(t().admin.exhibitionTitleLabel, exhibitionTitle), saveTitle);
+    const share = shareRoomBlock(artist);
+    if (share) box.append(share);
     box.append(artistPhotoBlock(artist));
     const remove = el('button', 'Delete room', 'danger');
     remove.addEventListener('click', async () => {

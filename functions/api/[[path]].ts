@@ -23,6 +23,8 @@
  * Role rules are enforced here, server-side — never trust the UI.
  */
 
+import { assignRoomSlug, ensureRoomSlugs, RESERVED_ROOM_SLUGS } from '../_shared/rooms';
+
 interface D1Result<T = Record<string, unknown>> {
   results: T[];
 }
@@ -142,7 +144,37 @@ function isEmail(value: unknown): value is string {
   return typeof value === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) && value.length <= 254;
 }
 function cleanText(value: unknown, max = 500): string {
-  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+  // Length-capped, trimmed, and stripped of control characters (NUL and
+  // friends) that have no place in stored text or in HTML/meta output.
+  // Newlines/tabs survive for descriptions and bios.
+  return typeof value === 'string'
+    ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max)
+    : '';
+}
+/** Single-line fields (names, titles): whitespace runs collapse to one space. */
+function cleanLine(value: unknown, max = 500): string {
+  return cleanText(value, max).replace(/\s+/g, ' ');
+}
+/**
+ * Strict https URL for user-supplied links/images: parseable, https
+ * only (rejects javascript:, data:, //host, http:), no embedded
+ * credentials, real hostname. Returns the normalized URL or null.
+ */
+function httpsUrl(value: unknown, max = 1000): string | null {
+  const raw = cleanText(value, max);
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.includes('.')) return null;
+  return url.toString();
+}
+function isUniqueConstraintError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /unique constraint/i.test(message);
 }
 function positiveNumber(value: unknown, max: number): number | null {
   const n = typeof value === 'string' ? Number(value) : (value as number);
@@ -223,11 +255,19 @@ async function currentUser(request: Request, env: Env): Promise<User | null> {
 }
 
 async function startSession(env: Env, userId: string): Promise<string> {
-  const token = randomToken();
-  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
-    .bind(await sha256Hex(token), userId, daysFromNow(SESSION_DAYS), nowIso())
-    .run();
-  return sessionCookie(token, SESSION_DAYS * 86_400);
+  // token_hash is the PRIMARY KEY; a collision is astronomically
+  // unlikely with 32 random bytes, but retry rather than fail sign-in.
+  for (let attempt = 0; ; attempt++) {
+    const token = randomToken();
+    try {
+      await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+        .bind(await sha256Hex(token), userId, daysFromNow(SESSION_DAYS), nowIso())
+        .run();
+      return sessionCookie(token, SESSION_DAYS * 86_400);
+    } catch (error) {
+      if (!isUniqueConstraintError(error) || attempt >= 2) throw error;
+    }
+  }
 }
 
 /**
@@ -430,16 +470,9 @@ function parsePriceAndLink(
     if (!raw) {
       purchaseUrl = null;
     } else {
-      let url: URL;
-      try {
-        url = new URL(raw);
-      } catch {
-        return { error: 'purchase link must be a valid https URL' };
-      }
-      if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.includes('.')) {
-        return { error: 'purchase link must be a valid https URL' };
-      }
-      purchaseUrl = url.toString();
+      const url = httpsUrl(raw);
+      if (!url) return { error: 'purchase link must be a valid https URL' };
+      purchaseUrl = url;
     }
   }
   if (form.has('isSold')) {
@@ -599,6 +632,7 @@ interface ArtistRow {
   max_artworks?: number | null; max_upload_mb?: number | null; exhibition_title?: string | null;
   is_published?: number | null;
   photo_key?: string | null;
+  slug?: string | null;
 }
 interface ArtworkRow {
   id: string; artist_id: string; title: string; title_en: string | null;
@@ -653,8 +687,11 @@ async function catalog(
   viewer: User | null,
   options: { scope?: string | null; preview?: string | null } = {},
 ): Promise<Response> {
+  // Direct room links (/room/<slug>): backfill any room still missing
+  // its stable slug before reading the catalog (idempotent migration).
+  await ensureRoomSlugs(env.DB);
   const artists = await env.DB.prepare(
-    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published, photo_key FROM artists ORDER BY sort_order, name',
+    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published, photo_key, slug FROM artists ORDER BY sort_order, name',
   ).all<ArtistRow>();
   const global = await globalLimits(env);
   const artworks = await env.DB.prepare('SELECT * FROM artworks ORDER BY sort_order, title').all<ArtworkRow>();
@@ -672,7 +709,8 @@ async function catalog(
     const room = artists.results.find((a) => a.id === options.preview);
     if (!room) return fail(404, 'room not found');
     if (viewer.role !== 'admin' && viewer.artist_id !== room.id) {
-      return fail(403, 'room publication is managed by Vanguardiart');
+      // Same answer as an unknown room: never confirm a hidden room exists.
+      return fail(404, 'room not found');
     }
     visibleArtists = [room];
     previewMeta = { preview: true, roomId: room.id, isPublished: room.is_published === 1 };
@@ -700,6 +738,11 @@ async function catalog(
         // the image route re-checks hidden rooms server-side.
         photo: a.photo_key ? `/api/images/${a.photo_key}` : undefined,
         isPublished: a.is_published === 1,
+        // Stable share slug for https://vanguardiart.com/room/<slug>.
+        // Only visible rooms reach this map, so a hidden room's slug is
+        // never exposed to visitors (panel scope includes it for the
+        // owner/admin so they can share once published).
+        slug: a.slug ?? undefined,
       })),
       artworks: artworks.results.filter((w) => visibleIds.has(w.artist_id)).map(artworkToCatalog),
     },
@@ -808,6 +851,7 @@ export async function onRequest(context: Context): Promise<Response> {
       const password = typeof body.password === 'string' ? body.password : '';
       const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
       const captcha = captchaGate(await verifyTurnstile(env, body.turnstileToken, ip, 'login'));
+      if (password.length > 256) return fail(400, 'email and password required');
       if (captcha) return captcha;
       if (!isEmail(email) || !password) return fail(400, 'email and password required');
       if (await loginRateLimited(env, email, ip)) return fail(429, 'too many failed attempts, try again in 15 minutes');
@@ -840,7 +884,9 @@ export async function onRequest(context: Context): Promise<Response> {
       const token = cleanText(body.token, 200);
       const password = typeof body.password === 'string' ? body.password : '';
       if (!token) return fail(400, 'invite token required');
-      if (password.length < 10) return fail(400, 'password must be at least 10 characters');
+      if (password.length < 10 || password.length > 256) {
+        return fail(400, 'password must be between 10 and 256 characters');
+      }
       const invite = await env.DB.prepare(
         'SELECT id, email, role, artist_id FROM invites WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?',
       )
@@ -852,13 +898,27 @@ export async function onRequest(context: Context): Promise<Response> {
       const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
       if (existing) return fail(409, 'an account with this email already exists; sign in instead');
       const userId = crypto.randomUUID();
-      const name = cleanText(body.name, 120) || email.split('@')[0];
-      await env.DB.batch([
-        env.DB.prepare(
+      const name = cleanLine(body.name, 120) || email.split('@')[0];
+      // Claim the invite atomically: exactly one concurrent acceptance
+      // wins, the rest get a controlled error. If account creation then
+      // loses the email UNIQUE race, release the claim and answer 409.
+      const claim = (await env.DB.prepare('UPDATE invites SET used_at = ? WHERE id = ? AND used_at IS NULL')
+        .bind(nowIso(), invite.id)
+        .run()) as { meta?: { changes?: number } };
+      if (!claim.meta?.changes) return fail(400, 'invite is invalid, expired or already used');
+      try {
+        await env.DB.prepare(
           'INSERT INTO users (id, email, name, role, artist_id, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        ).bind(userId, email, name, invite.role, invite.artist_id, await hashPassword(password), nowIso()),
-        env.DB.prepare('UPDATE invites SET used_at = ? WHERE id = ?').bind(nowIso(), invite.id),
-      ]);
+        )
+          .bind(userId, email, name, invite.role, invite.artist_id, await hashPassword(password), nowIso())
+          .run();
+      } catch (error) {
+        await env.DB.prepare('UPDATE invites SET used_at = NULL WHERE id = ?').bind(invite.id).run();
+        if (isUniqueConstraintError(error)) {
+          return fail(409, 'an account with this email already exists; sign in instead');
+        }
+        throw error;
+      }
       const cookie = await startSession(env, userId);
       return json({ user: { id: userId, email, name, role: invite.role, artistId: invite.artist_id } }, 201, {
         'set-cookie': cookie,
@@ -896,12 +956,15 @@ export async function onRequest(context: Context): Promise<Response> {
     if (method === 'POST' && path === '/api/artists') {
       if (!isAdmin) return fail(403, 'not allowed for this account');
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-      const name = cleanText(body.name, 120);
+      const name = cleanLine(body.name, 120);
       if (!name) return fail(400, 'artist name required');
-      const id = slugify(cleanText(body.id, 80) || name) || crypto.randomUUID();
+      const explicitId = cleanLine(body.id, 80);
+      let id = slugify(explicitId || name) || crypto.randomUUID();
+      if (explicitId && RESERVED_ROOM_SLUGS.has(id)) return fail(400, 'that room id is reserved');
+      if (!explicitId && RESERVED_ROOM_SLUGS.has(id)) id = `${id}-room`;
       const existing = await env.DB.prepare('SELECT id FROM artists WHERE id = ?').bind(id).first();
       if (existing) return fail(409, 'an artist room with this id already exists');
-      const exhibitionTitle = cleanText(body.exhibitionTitle, 160) || null;
+      const exhibitionTitle = cleanLine(body.exhibitionTitle, 160) || null;
       const maxArtworks = body.maxArtworks === undefined ? null : parseLimitOverride(body.maxArtworks, 'artworks');
       const maxUploadMb = body.maxUploadMb === undefined ? null : parseLimitOverride(body.maxUploadMb, 'mb');
       if (maxArtworks === undefined) return fail(400, 'max artworks must be a whole number between 1 and 500, or empty for the global default');
@@ -909,24 +972,44 @@ export async function onRequest(context: Context): Promise<Response> {
       const order = await env.DB.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM artists').first<{ next: number }>();
       // New rooms start hidden; the admin publishes when the room is ready.
       const isPublished = body.isPublished === true ? 1 : 0;
-      await env.DB.prepare(
-        'INSERT INTO artists (id, name, bio, color, wall, sort_order, created_at, max_artworks, max_upload_mb, exhibition_title, is_published) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-        .bind(
-          id,
-          name,
-          cleanText(body.bio, 1000),
-          /^#[0-9a-f]{6}$/i.test(cleanText(body.color, 7)) ? cleanText(body.color, 7) : '#2ee6c8',
-          /^#[0-9a-f]{6}$/i.test(cleanText(body.wall, 7)) ? cleanText(body.wall, 7) : '#26262f',
-          order?.next ?? 0,
-          nowIso(),
-          maxArtworks,
-          maxUploadMb,
-          exhibitionTitle,
-          isPublished,
-        )
-        .run();
-      return json({ artist: { id, name, isPublished: isPublished === 1 } }, 201);
+      // Stable direct-link slug, assigned once at creation from the
+      // exhibition title (or artist name); later edits never change it.
+      // id is the PRIMARY KEY and slug has a UNIQUE index: if a
+      // concurrent creation wins the same slug, retry with the next
+      // suffix; a duplicate id is a controlled 409. Never a bare 500,
+      // never overwriting the other room.
+      let slug = await assignRoomSlug(env.DB, exhibitionTitle, name, id);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await env.DB.prepare(
+            'INSERT INTO artists (id, name, bio, color, wall, sort_order, created_at, max_artworks, max_upload_mb, exhibition_title, is_published, slug) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          )
+            .bind(
+              id,
+              name,
+              cleanText(body.bio, 1000),
+              /^#[0-9a-f]{6}$/i.test(cleanText(body.color, 7)) ? cleanText(body.color, 7) : '#2ee6c8',
+              /^#[0-9a-f]{6}$/i.test(cleanText(body.wall, 7)) ? cleanText(body.wall, 7) : '#26262f',
+              order?.next ?? 0,
+              nowIso(),
+              maxArtworks,
+              maxUploadMb,
+              exhibitionTitle,
+              isPublished,
+              slug,
+            )
+            .run();
+          break;
+        } catch (error) {
+          if (!isUniqueConstraintError(error)) throw error;
+          const message = error instanceof Error ? error.message : '';
+          if (/artists\.id|PRIMARY KEY/i.test(message) || attempt >= 5) {
+            return fail(409, 'an artist room with this id already exists');
+          }
+          slug = await assignRoomSlug(env.DB, exhibitionTitle, name, id);
+        }
+      }
+      return json({ artist: { id, name, slug, isPublished: isPublished === 1 } }, 201);
     }
 
     const artistPhotoMatch = path.match(/^\/api\/artists\/([^/]+)\/photo$/);
@@ -961,7 +1044,7 @@ export async function onRequest(context: Context): Promise<Response> {
       const artistId = decodeURIComponent(artistMatch[1]);
       if (!canEditRoom(artistId)) return fail(403, 'not your room');
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-      const name = body.name === undefined ? null : cleanText(body.name, 120) || null;
+      const name = body.name === undefined ? null : cleanLine(body.name, 120) || null;
       const bio = body.bio === undefined ? null : cleanText(body.bio, 1000);
       const color = typeof body.color === 'string' && /^#[0-9a-f]{6}$/i.test(body.color) ? body.color : null;
       const wall = isAdmin && typeof body.wall === 'string' && /^#[0-9a-f]{6}$/i.test(body.wall) ? body.wall : null;
@@ -983,7 +1066,9 @@ export async function onRequest(context: Context): Promise<Response> {
         return fail(400, `max upload size must be between 0 and ${MAX_UPLOAD_MB_CAP} MB, or empty for the global default`);
       }
       const exhibitionTitle =
-        body.exhibitionTitle === undefined ? undefined : cleanText(body.exhibitionTitle, 160) || null;
+        body.exhibitionTitle === undefined ? undefined : cleanLine(body.exhibitionTitle, 160) || null;
+      // Note: slug is deliberately not editable here — the direct room
+      // link must stay stable when titles/names change.
       const current = await env.DB.prepare('SELECT max_artworks, max_upload_mb, exhibition_title, is_published FROM artists WHERE id = ?')
         .bind(artistId)
         .first<{ max_artworks: number | null; max_upload_mb: number | null; exhibition_title: string | null; is_published: number | null }>();
@@ -1034,7 +1119,7 @@ export async function onRequest(context: Context): Promise<Response> {
       if (!artistId || !canEditRoom(artistId)) return fail(403, 'not your room');
       const artist = await env.DB.prepare('SELECT id FROM artists WHERE id = ?').bind(artistId).first();
       if (!artist) return fail(404, 'artist room not found');
-      const title = cleanText(form.get('title'), 200);
+      const title = cleanLine(form.get('title'), 200);
       const width = positiveNumber(form.get('width'), 20);
       const height = positiveNumber(form.get('height'), 20);
       if (!title || !width || !height) return fail(400, 'title and positive width/height in meters required');
@@ -1045,6 +1130,12 @@ export async function onRequest(context: Context): Promise<Response> {
       const sale = parsePriceAndLink(form);
       if ('error' in sale) return fail(400, sale.error);
 
+      // Source link is rendered as a clickable href in the museum, so it
+      // gets the same strict https validation as the purchase link
+      // (javascript:/data: are rejected here, never stored).
+      const sourceRaw = cleanText(form.get('source'), 1000);
+      const sourceUrl = sourceRaw ? httpsUrl(sourceRaw) : null;
+      if (sourceRaw && !sourceUrl) return fail(400, 'source link must be a valid https URL');
       let imageKey: string | null = null;
       let imageUrl: string | null = null;
       const file = form.get('image');
@@ -1054,8 +1145,8 @@ export async function onRequest(context: Context): Promise<Response> {
         imageKey = `artworks/${artistId}/${crypto.randomUUID()}.${IMAGE_TYPES[uploaded.contentType]}`;
         await storeImage(env, imageKey, uploaded.bytes, uploaded.contentType);
       } else {
-        imageUrl = cleanText(form.get('imageUrl'), 1000) || null;
-        if (!imageUrl || !/^https:\/\//.test(imageUrl)) return fail(400, 'upload an image file or provide an https image URL');
+        imageUrl = httpsUrl(form.get('imageUrl'));
+        if (!imageUrl) return fail(400, 'upload an image file or provide an https image URL');
       }
 
       const id = `${slugify(title) || 'artwork'}-${crypto.randomUUID().slice(0, 8)}`;
@@ -1072,13 +1163,13 @@ export async function onRequest(context: Context): Promise<Response> {
       )
         .bind(
           id, artistId, title, title,
-          cleanText(form.get('author'), 200) || null,
-          cleanText(form.get('year'), 40) || null,
-          cleanText(form.get('technique'), 200) || null,
-          cleanText(form.get('location'), 200) || null,
+          cleanLine(form.get('author'), 200) || null,
+          cleanLine(form.get('year'), 40) || null,
+          cleanLine(form.get('technique'), 200) || null,
+          cleanLine(form.get('location'), 200) || null,
           cleanText(form.get('description'), 2000) || null,
           width, height, imageKey, imageUrl,
-          cleanText(form.get('source'), 1000) || null,
+          sourceUrl,
           order?.next ?? 0, nowIso(), nowIso(),
           sale.priceAmount, sale.priceCurrency, sale.purchaseUrl, sale.isSold ? 1 : 0,
         )
@@ -1092,8 +1183,8 @@ export async function onRequest(context: Context): Promise<Response> {
       const existing = await env.DB.prepare('SELECT * FROM artworks WHERE id = ?')
         .bind(artworkId)
         .first<ArtworkRow>();
-      if (!existing) return fail(404, 'artwork not found');
-      if (!canEditRoom(existing.artist_id)) return fail(403, 'not your room');
+      // Non-owners get the same 404 as a missing artwork: no existence leak.
+      if (!existing || !canEditRoom(existing.artist_id)) return fail(404, 'artwork not found');
       if (method === 'DELETE') {
         await env.DB.prepare('DELETE FROM artworks WHERE id = ?').bind(artworkId).run();
         await deleteImage(env, existing.image_key);
@@ -1103,7 +1194,10 @@ export async function onRequest(context: Context): Promise<Response> {
       if (!form) return fail(400, 'multipart form required');
       const sale = parsePriceAndLink(form, existing);
       if ('error' in sale) return fail(400, sale.error);
-      const title = cleanText(form.get('title'), 200) || existing.title;
+      const title = cleanLine(form.get('title'), 200) || existing.title;
+      const sourceRaw = cleanText(form.get('source'), 1000);
+      const sourceUrl = sourceRaw ? httpsUrl(sourceRaw) : existing.source_url;
+      if (sourceRaw && !sourceUrl) return fail(400, 'source link must be a valid https URL');
       const width = positiveNumber(form.get('width'), 20) ?? existing.width;
       const height = positiveNumber(form.get('height'), 20) ?? existing.height;
       let imageKey = existing.image_key;
@@ -1119,8 +1213,8 @@ export async function onRequest(context: Context): Promise<Response> {
         imageKey = newKey;
         imageUrl = null;
       } else if (cleanText(form.get('imageUrl'), 1000)) {
-        const candidate = cleanText(form.get('imageUrl'), 1000);
-        if (!/^https:\/\//.test(candidate)) return fail(400, 'image URL must be https');
+        const candidate = httpsUrl(form.get('imageUrl'));
+        if (!candidate) return fail(400, 'image URL must be a valid https URL');
         await deleteImage(env, existing.image_key);
         imageKey = null;
         imageUrl = candidate;
@@ -1128,7 +1222,9 @@ export async function onRequest(context: Context): Promise<Response> {
       // Fields present in the form replace the stored value (empty clears
       // it); absent fields keep the existing value.
       const textField = (name: string, max: number, current: string | null): string | null =>
-        form.has(name) ? cleanText(form.get(name), max) || null : current;
+        form.has(name)
+          ? (name === 'description' ? cleanText(form.get(name), max) : cleanLine(form.get(name), max)) || null
+          : current;
       await env.DB.prepare(
         `UPDATE artworks SET title = ?, title_en = ?, author = ?, year = ?, technique = ?, location = ?, description = ?,
                 width = ?, height = ?, image_key = ?, image_url = ?, source_url = ?, updated_at = ?,
@@ -1143,7 +1239,7 @@ export async function onRequest(context: Context): Promise<Response> {
           textField('location', 200, existing.location),
           textField('description', 2000, existing.description),
           width, height, imageKey, imageUrl,
-          cleanText(form.get('source'), 1000) || existing.source_url,
+          sourceUrl,
           nowIso(), sale.priceAmount, sale.priceCurrency, sale.purchaseUrl, sale.isSold ? 1 : 0, artworkId,
         )
         .run();
