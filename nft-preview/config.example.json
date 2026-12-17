@@ -10,7 +10,7 @@
   "chains": {
     "baseSepolia": {
       "chainId": 84532,
-      "factory": null,
+      "factory": "0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B",
       "reservoirApi": "https://api-base-sepolia.reservoir.tools",
       "seaport16": "0x0000000000000068F116a894984e2DB1123eB395"
     },
@@ -21,6 +21,6 @@
       "seaport16": "0x0000000000000068F116a894984e2DB1123eB395"
     }
   },
-  "note": "Factory Fuji desplegada y verificada 2026-12-17: mint real testnet. Base Sepolia factory null = demo local marcado hasta fondear. OpenSea testnet cerrado: no prometer listing alli.",
+  "note": "Factories Fuji y Base Sepolia desplegadas y verificadas 2026-12-17 (misma direccion): mint real testnet en ambas. OpenSea testnet cerrado: no prometer listing alli.",
   "platformRecipientTestnet": "0xe3a21623c5ADC02D184996a7E0ee17d1d0799645"
 }

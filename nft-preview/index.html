@@ -29,7 +29,7 @@ small{color:var(--mut)} .steps{display:flex;gap:8px;flex-wrap:wrap}.steps span{b
 <main class="wrap">
 <p><b>Vanguardiart</b> <small>by Naiam Studio</small></p>
 <h1>NFT opcional, obra por obra</h1>
-<p class="sub">Preview <b>funcional</b>: elegí una obra, generá su contrato, aceptalo, conectá wallet testnet y probá mint → listing → compra. La factory ya está desplegada y verificada en <b>Avalanche Fuji</b>, así que el mint en Fuji es real en testnet. Base Sepolia sigue en demo local marcada hasta fondear su factory.</p>
+<p class="sub">Preview <b>funcional</b>: elegí una obra, generá su contrato, aceptalo, conectá wallet testnet y probá mint → listing → compra. La factory ya está desplegada y verificada en <b>Avalanche Fuji</b> y en <b>Base Sepolia</b>, así que el mint es real en testnet en ambas redes.</p>
 <div class="steps"><span>1 Ficha</span><span>2 Modelo</span><span>3 Contrato + aceptación</span><span>4 Wallet</span><span>5 Mint</span><span>6 Listing / compra</span><span>7 Split 93/6/1</span></div>
 
 <section class="card"><h2>1 · Obras (datos de prueba)</h2><div class="grid" id="arts"></div>
@@ -43,7 +43,7 @@ small{color:var(--mut)} .steps{display:flex;gap:8px;flex-wrap:wrap}.steps span{b
 <option value="deferred">Mint diferido</option></select></div>
 <div><label>Plantilla versionada</label><select id="tpl"><option>v1.0-testnet</option><option>v0.9-testnet</option></select></div></div>
 <div class="row"><div><label>Artista</label><input id="artist" value="Iván Faleschini (prueba)"></div>
-<div><label>Obra</label><input id="title" value="El despertar Ikira — obra de prueba"></div></div>
+<div><label>Obra</label><input id="title" value="El guardián de las tormentas"></div></div>
 <div class="row"><div><label>Técnica / dimensiones / año</label><input id="tech" value="Óleo sobre lienzo · 100×80 cm · 2026"></div>
 <div><label>Precio testnet</label><input id="price" type="number" step="0.001" value="0.25"></div></div>
 <div class="row"><div><label>Entrega (física) o alcance de licencia (digital)</label><input id="scope" value="Entrega documentada al comprador / licencia de exhibición al holder"></div>
@@ -69,8 +69,8 @@ small{color:var(--mut)} .steps{display:flex;gap:8px;flex-wrap:wrap}.steps span{b
 <button class="secondary" id="reservoirCheck">Probar Reservoir Base Sepolia (lectura pública)</button><span id="reservoirOut"></span></section>
 
 <section class="card"><h2>4 · Configuración de contratos (parametrizada)</h2>
-<p class="sub">Factory del SDK (ERC-721 + ERC-2981, splitter inmutable 6:1, 700 bps) desplegada en Fuji y verificada en <a href="https://testnet.snowtrace.io/address/0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B#code" target="_blank" rel="noopener">Snowtrace</a>. Base Sepolia aún sin factory (demo local). Podés sobreescribir con <code>?factoryBase=0x…&amp;factoryFuji=0x…&amp;platform=0x…</code></p>
-<div class="row"><div><label>Factory Base Sepolia</label><input id="factoryBase" placeholder="0x… (vacío = demo local)"></div>
+<p class="sub">Factory del SDK (ERC-721 + ERC-2981, splitter inmutable 6:1, 700 bps) desplegada en ambas redes y verificada en <a href="https://testnet.snowtrace.io/address/0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B#code" target="_blank" rel="noopener">Snowtrace</a> (Fuji) y <a href="https://base-sepolia.blockscout.com/address/0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B?tab=contract" target="_blank" rel="noopener">Blockscout</a> (Base Sepolia), misma dirección en las dos. Podés sobreescribir con <code>?factoryBase=0x…&amp;factoryFuji=0x…&amp;platform=0x…</code></p>
+<div class="row"><div><label>Factory Base Sepolia</label><input id="factoryBase" value="0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B"></div>
 <div><label>Factory Fuji</label><input id="factoryFuji" value="0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B"></div></div>
 <div class="row"><div><label>Recipient plataforma (1%)</label><input id="platform" value="0xe3a21623c5ADC02D184996a7E0ee17d1d0799645"></div>
 <div><label>Colección ya desplegada (opcional, para mint directo)</label><input id="collection" placeholder="0x…"></div></div>
@@ -106,7 +106,7 @@ const CHAINS={baseSepolia:{id:84532,hex:'0x14a34',name:'Base Sepolia',rpc:'https
 avalancheFuji:{id:43113,hex:'0xa869',name:'Avalanche Fuji C-Chain',rpc:'https://api.avax-test.network/ext/bc/C/rpc',explorer:'https://explorer-test.avax.network/c-chain',sym:'AVAX'}};
 const ARTS=[
  {t:'Obra sin NFT',a:'Artista de prueba A',state:'none',icon:'🖼️',desc:'Se expone y vende sin NFT. La ficha no muestra insignia ni hueco.'},
- {t:'El despertar Ikira (prueba)',a:'Iván Faleschini',state:'certificate',icon:'🏛️',desc:'Obra física + NFT-certificado de autenticidad/procedencia.'},
+ {t:'El guardián de las tormentas',a:'Iván Faleschini · Sala El despertar Ikira',state:'certificate',icon:'🏛️',desc:'Obra física de la sala El despertar Ikira + NFT-certificado de autenticidad/procedencia.'},
  {t:'Obra digital (prueba)',a:'Artista de prueba B',state:'license',icon:'✨',desc:'Obra digital + NFT-licencia al holder.'},
  {t:'Mint diferido (prueba)',a:'Artista de prueba C',state:'deferred',icon:'⏳',desc:'NFT previsto, todavía no minteado.'}];
 const BADGE={certificate:'NFT · Certificado físico',license:'NFT · Licencia digital',deferred:'NFT · Mint diferido'};
@@ -146,7 +146,7 @@ $('reservoirCheck').onclick=async()=>{$('reservoirOut').textContent=' Consultand
 // config
 const qs=new URLSearchParams(location.search);
 for(const [id,key] of [['factoryBase','factoryBase'],['factoryFuji','factoryFuji'],['platform','platform'],['collection','collection']]){
- const DEFAULTS={factoryFuji:'0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B',platform:'0xe3a21623c5ADC02D184996a7E0ee17d1d0799645'};
+ const DEFAULTS={factoryBase:'0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B',factoryFuji:'0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B',platform:'0xe3a21623c5ADC02D184996a7E0ee17d1d0799645'};
  $(id).value=qs.get(key)||localStorage.getItem('vg-'+id)||DEFAULTS[id]||'';}
 $('saveCfg').onclick=()=>{for(const id of ['factoryBase','factoryFuji','platform','collection'])localStorage.setItem('vg-'+id,$(id).value.trim());$('cfgOut').textContent=' Guardada localmente.';};
 function accepted(){return JSON.parse(localStorage.getItem('vg-nft-acceptances')||'[]').some(e=>e.hash===contractHash);}
