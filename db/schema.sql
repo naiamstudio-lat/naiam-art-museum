@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS artists (
   exhibition_title TEXT,       -- optional, shown on the room title panel
   is_published INTEGER NOT NULL DEFAULT 0, -- 0 = hidden from visitors until admin publishes
   photo_key TEXT,              -- artist profile photo object key (R2/KV), NULL = none
-  slug TEXT                    -- stable direct-link slug: /room/<slug>, assigned once, never edited
+  slug TEXT,                   -- stable direct-link slug: /room/<slug>, assigned once, never edited
+  og_hash TEXT                 -- content hash of the stored share-card image (og/<id>/<hash>.jpg in KV/R2)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_artists_slug ON artists(slug);
 

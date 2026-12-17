@@ -15,6 +15,7 @@ import { detectCountryLanguage, language, locale, onLanguageChange } from '../i1
 import { createLanguageToggle } from '../i18n/LanguageToggle';
 import { t } from '../i18n/strings';
 import { encode as encodeQr, renderSVG as renderQrSvg } from 'uqr';
+import { renderRoomOgImage } from './roomOg';
 
 interface Artist {
   id: string;
@@ -29,6 +30,9 @@ interface Artist {
   isPublished?: boolean;
   /** Stable direct-link slug: https://vanguardiart.com/room/<slug>. */
   slug?: string;
+  /** Share-card (OG) content hash + whether the stored image matches. */
+  ogHash?: string;
+  ogReady?: boolean;
 }
 
 interface LimitsInfo {
@@ -477,10 +481,58 @@ function visibleArtworks(): ArtworkRecord[] {
   return me.role === 'admin' ? artworks : artworks.filter((work) => work.artistId === me!.artistId);
 }
 
+/**
+ * Share-card (OG) regeneration: for every published room visible to
+ * this account whose stored card no longer matches its content hash,
+ * render the card on a canvas (roomOg.ts) and upload it. Runs after
+ * each data refresh (panel open, artwork/title/name save, publish
+ * toggle), sequentially and capped per pass; failures are silent here
+ * (the room link falls back to the generic card) and retry on the
+ * next refresh, never in a loop for the same hash.
+ */
+let ogPassRunning = false;
+const ogAttempted = new Set<string>();
+
+async function ensureRoomOgImages(): Promise<void> {
+  if (ogPassRunning || !me) return;
+  const stale = artists
+    .filter((artist) => artist.isPublished && artist.ogHash && !artist.ogReady)
+    .filter((artist) => !ogAttempted.has(`${artist.id}:${artist.ogHash}`))
+    .slice(0, 8);
+  if (stale.length === 0) return;
+  ogPassRunning = true;
+  try {
+    for (const artist of stale) {
+      ogAttempted.add(`${artist.id}:${artist.ogHash}`);
+      try {
+        const blob = await renderRoomOgImage(artist, artworks, base);
+        const form = new FormData();
+        form.set('image', blob, 'og.jpg');
+        form.set('hash', artist.ogHash!);
+        await apiJson(`artists/${encodeURIComponent(artist.id)}/og`, {
+          method: 'POST',
+          body: form,
+        });
+        artist.ogReady = true;
+      } catch {
+        // Stale-hash 409 (content changed mid-render), image load or
+        // network failure: the generic card serves meanwhile and the
+        // next refresh retries with the then-current hash.
+      }
+    }
+  } finally {
+    ogPassRunning = false;
+  }
+}
+
 async function refresh(): Promise<void> {
   const catalog = await apiJson<{ artists: Artist[]; artworks: ArtworkRecord[] }>('catalog?scope=panel');
   artists = catalog.artists;
   artworks = catalog.artworks;
+  // Regenerate stale share-card (OG) images in the background: any
+  // artwork/title/name edit or fresh publish lands here via refresh(),
+  // so the room link card updates itself with no manual step.
+  void ensureRoomOgImages();
   if (me?.role === 'admin') {
     const data = await apiJson<{ users: AdminUser[] }>('admin/users');
     adminUsers = data.users;

@@ -24,6 +24,15 @@
  */
 
 import { assignRoomSlug, ensureRoomSlugs, RESERVED_ROOM_SLUGS } from '../_shared/rooms';
+import {
+  computeOgHash,
+  currentOgHash,
+  ensureOgColumn,
+  ogImageKey,
+  OG_HEIGHT,
+  OG_WIDTH,
+  type OgWorkRow,
+} from '../_shared/roomOg';
 
 interface D1Result<T = Record<string, unknown>> {
   results: T[];
@@ -514,7 +523,7 @@ async function kvUsage(env: Env, knownKeys: readonly string[] = []): Promise<{ c
   const seen = new Set<string>();
   const missingSize: string[] = [];
   // Artwork images live under artworks/, artist profile photos under artists/.
-  for (const prefix of ['artworks/', 'artists/']) {
+  for (const prefix of ['artworks/', 'artists/', 'og/']) {
     let cursor: string | undefined;
     do {
       const page = await env.IMAGES_KV.list({ prefix, cursor, limit: 1000 });
@@ -557,7 +566,7 @@ async function r2Usage(env: Env): Promise<{ count: number; bytes: number }> {
   if (!env.IMAGES) return { count: 0, bytes: 0 };
   let count = 0;
   let bytes = 0;
-  for (const prefix of ['artworks/', 'artists/']) {
+  for (const prefix of ['artworks/', 'artists/', 'og/']) {
     let cursor: string | undefined;
     do {
       const page = await env.IMAGES.list({ prefix, cursor, limit: 1000 });
@@ -607,7 +616,7 @@ async function storageUsage(env: Env): Promise<Response> {
     status,
     breakdown: { kv, r2 },
     checkedAt: nowIso(),
-    note: 'Counts only images uploaded through the panel (paintings and artist profile photos). Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
+    note: 'Counts only images stored through the panel (paintings, artist profile photos and generated room share-card images). Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
   });
 }
 async function deleteImage(env: Env, key: string | null): Promise<void> {
@@ -615,6 +624,33 @@ async function deleteImage(env: Env, key: string | null): Promise<void> {
   // Delete from both stores: an object may predate the R2 migration.
   await Promise.allSettled([env.IMAGES?.delete(key), env.IMAGES_KV?.delete(key)]);
 }
+/** Pixel dimensions from a JPEG SOF segment, or null when unparseable. */
+function jpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 4 <= bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    const marker = bytes[offset + 1];
+    // Standalone markers carry no length (SOI, EOI, RSTn, TEM).
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      offset += 2;
+      continue;
+    }
+    const length = (bytes[offset + 2] << 8) | bytes[offset + 3];
+    if (length < 2 || offset + 2 + length > bytes.length) return null;
+    // SOF0/SOF1/SOF2 carry height/width after the precision byte.
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      if (length < 7) return null;
+      return {
+        height: (bytes[offset + 5] << 8) | bytes[offset + 6],
+        width: (bytes[offset + 7] << 8) | bytes[offset + 8],
+      };
+    }
+    offset += 2 + length;
+  }
+  return null;
+}
+
 function sniffImageType(bytes: Uint8Array): string | null {
   if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
@@ -633,6 +669,7 @@ interface ArtistRow {
   is_published?: number | null;
   photo_key?: string | null;
   slug?: string | null;
+  og_hash?: string | null;
 }
 interface ArtworkRow {
   id: string; artist_id: string; title: string; title_en: string | null;
@@ -644,7 +681,7 @@ interface ArtworkRow {
   thumb_url: string | null; source_url: string | null; movement: string | null;
   price_amount?: number | null; price_currency?: string | null; purchase_url?: string | null;
   is_sold?: number | null;
-  tour_json: string | null; sort_order: number;
+  tour_json: string | null; sort_order: number; updated_at?: string | null;
 }
 
 function artworkToCatalog(row: ArtworkRow): Record<string, unknown> {
@@ -690,11 +727,12 @@ async function catalog(
   // Direct room links (/room/<slug>): backfill any room still missing
   // its stable slug before reading the catalog (idempotent migration).
   await ensureRoomSlugs(env.DB);
+  await ensureOgColumn(env.DB);
   const artists = await env.DB.prepare(
-    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published, photo_key, slug FROM artists ORDER BY sort_order, name',
+    'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published, photo_key, slug, og_hash FROM artists ORDER BY sort_order, name',
   ).all<ArtistRow>();
   const global = await globalLimits(env);
-  const artworks = await env.DB.prepare('SELECT * FROM artworks ORDER BY sort_order, title').all<ArtworkRow>();
+  const artworks = await env.DB.prepare('SELECT * FROM artworks ORDER BY sort_order, title, id').all<ArtworkRow>();
   // Publication gate. The museum experience (default catalog) ALWAYS
   // shows published rooms only, even when the admin/artist is signed in
   // in the same browser — otherwise toggling a room hidden would look
@@ -723,6 +761,32 @@ async function catalog(
     visibleArtists = artists.results.filter((a) => a.is_published === 1);
   }
   const visibleIds = new Set(visibleArtists.map((a) => a.id));
+  // Panel scope only: current share-card (OG) content hash per room and
+  // whether the stored image already matches it. The panel regenerates
+  // the card image in the browser when a published room is stale (see
+  // src/panel/roomOg.ts). Never exposed in the public catalog: the hash
+  // is derived from room content, hidden rooms included.
+  const ogState = new Map<string, { ogHash: string; ogReady: boolean }>();
+  if (options.scope === 'panel') {
+    for (const artist of visibleArtists) {
+      const works: OgWorkRow[] = artworks.results
+        .filter(
+          (w) =>
+            w.artist_id === artist.id &&
+            (w.image_key !== null ||
+              (w.image_url !== null && w.image_url.startsWith('/') && !w.image_url.startsWith('//'))),
+        )
+        .slice(0, 3)
+        .map((w) => ({
+          id: w.id,
+          image_key: w.image_key,
+          image_url: w.image_url,
+          updated_at: w.updated_at ?? null,
+        }));
+      const ogHash = await computeOgHash(artist, works);
+      ogState.set(artist.id, { ogHash, ogReady: artist.og_hash === ogHash });
+    }
+  }
   return json(
     {
       ...(previewMeta ?? {}),
@@ -743,6 +807,7 @@ async function catalog(
         // never exposed to visitors (panel scope includes it for the
         // owner/admin so they can share once published).
         slug: a.slug ?? undefined,
+        ...(ogState.get(a.id) ?? {}),
       })),
       artworks: artworks.results.filter((w) => visibleIds.has(w.artist_id)).map(artworkToCatalog),
     },
@@ -1039,6 +1104,55 @@ export async function onRequest(context: Context): Promise<Response> {
       return json({ ok: true, photo: `/api/images/${photoKey}` });
     }
 
+    // ---- room share-card (OG) image ----------------------------------
+    // The panel renders the 1200x630 card in the browser (canvas) when
+    // a published room's content hash changes and uploads it here. The
+    // server recomputes the hash from the database and only accepts an
+    // image for the CURRENT content, so a stale or forged upload can
+    // never replace the card of a room the caller does not own, and
+    // the stored object always matches what /room/<slug> advertises.
+    const artistOgMatch = path.match(/^\/api\/artists\/([^/]+)\/og$/);
+    if (artistOgMatch && method === 'POST') {
+      const artistId = decodeURIComponent(artistOgMatch[1]);
+      if (!canEditRoom(artistId)) return fail(403, 'not your room');
+      await ensureOgColumn(env.DB);
+      const artist = await env.DB.prepare(
+        'SELECT id, name, exhibition_title, slug, og_hash FROM artists WHERE id = ?',
+      )
+        .bind(artistId)
+        .first<{ id: string; name: string; exhibition_title: string | null; slug: string | null; og_hash: string | null }>();
+      if (!artist) return fail(404, 'artist room not found');
+      const form = await request.formData().catch(() => null);
+      const file = form?.get('image');
+      const claimedHash = cleanText(form?.get('hash'), 64);
+      if (!(file instanceof File) || file.size === 0) return fail(400, 'upload the rendered card image');
+      if (file.size > 900_000) return fail(400, 'card image is too large');
+      const hash = await currentOgHash(env.DB, artist);
+      if (claimedHash !== hash) return fail(409, 'room content changed; regenerate the card');
+      const bytes = await file.arrayBuffer();
+      const view = new Uint8Array(bytes);
+      // Trust magic bytes + parsed dimensions, not the declared type:
+      // exactly one 1200x630 JPEG, as WhatsApp/Telegram expect.
+      const dims = sniffImageType(view.slice(0, 16)) === 'image/jpeg' ? jpegDimensions(view) : null;
+      if (!dims || dims.width !== OG_WIDTH || dims.height !== OG_HEIGHT) {
+        return fail(400, `card image must be a ${OG_WIDTH}x${OG_HEIGHT} JPEG`);
+      }
+      const key = ogImageKey(artistId, hash);
+      await storeImage(env, key, bytes, 'image/jpeg');
+      await env.DB.prepare('UPDATE artists SET og_hash = ? WHERE id = ?').bind(hash, artistId).run();
+      // The previous content's card is unreachable now; remove it so
+      // storage holds one card per room.
+      if (artist.og_hash && artist.og_hash !== hash) {
+        await deleteImage(env, ogImageKey(artistId, artist.og_hash));
+      }
+      return json({
+        ok: true,
+        ogHash: hash,
+        ogReady: true,
+        url: artist.slug ? `/room/${artist.slug}/og.jpg?v=${hash}` : null,
+      });
+    }
+
     const artistMatch = path.match(/^\/api\/artists\/([^/]+)$/);
     if (artistMatch && method === 'PATCH') {
       const artistId = decodeURIComponent(artistMatch[1]);
@@ -1097,11 +1211,13 @@ export async function onRequest(context: Context): Promise<Response> {
         .bind(artistId)
         .all<{ image_key: string | null }>();
       for (const work of works.results) await deleteImage(env, work.image_key);
-      const room = await env.DB.prepare('SELECT photo_key FROM artists WHERE id = ?')
+      await ensureOgColumn(env.DB);
+      const room = await env.DB.prepare('SELECT photo_key, og_hash FROM artists WHERE id = ?')
         .bind(artistId)
-        .first<{ photo_key: string | null }>()
+        .first<{ photo_key: string | null; og_hash: string | null }>()
         .catch(() => null);
       await deleteImage(env, room?.photo_key ?? null);
+      if (room?.og_hash) await deleteImage(env, ogImageKey(artistId, room.og_hash));
       await env.DB.batch([
         env.DB.prepare('DELETE FROM artworks WHERE artist_id = ?').bind(artistId),
         env.DB.prepare('UPDATE users SET artist_id = NULL WHERE artist_id = ?').bind(artistId),

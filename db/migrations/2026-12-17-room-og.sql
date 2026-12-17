@@ -1,0 +1,11 @@
+-- Per-room Open Graph share-card image (2026-12-17).
+-- artists.og_hash records which content hash the stored card image
+-- (og/<artist_id>/<hash>.jpg in KV/R2) was rendered for; the panel
+-- regenerates the image in the browser whenever the room content hash
+-- (exhibition title, artist name, first three same-origin artworks)
+-- no longer matches. The column is also added by an idempotent runtime
+-- migration (functions/_shared/roomOg.ts ensureOgColumn), so production
+-- D1 migrates on deploy with no manual step; this file records the
+-- change for fresh databases. NULL = no card generated yet (the room
+-- link falls back to the generic museum card).
+ALTER TABLE artists ADD COLUMN og_hash TEXT;
