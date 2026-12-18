@@ -30,6 +30,8 @@ import { RoomMap } from './ui/RoomMap';
 import { createFollowLink, PRIMARY_SOCIAL } from './ui/SocialLinks';
 import { Toast } from './ui/Toast';
 import { ArtworkViewer } from './viewer/ArtworkViewer';
+import { isStudioPreview } from './studio/previewState';
+import { StudioMode } from './studio/StudioMode';
 
 const container = document.querySelector<HTMLElement>('#app');
 if (!container) throw new Error('Elemento #app non trovato in index.html');
@@ -92,6 +94,7 @@ header.innerHTML = `
   <p class="naiam-header__room" aria-live="polite"></p>
   <nav class="naiam-header__actions">
     <button type="button" class="naiam-header__button" data-action="artists"></button>
+    ${isStudioPreview() ? '<button type="button" class="naiam-header__button" data-action="studio"></button>' : ''}
     <a class="naiam-header__button" data-action="panel" href="${import.meta.env.BASE_URL}panel"></a>
     <button type="button" class="naiam-header__button" data-action="help">?</button>
   </nav>`;
@@ -106,6 +109,19 @@ container.append(header);
 // Temporary event promotion: white announcement bar above the navbar
 // plus a one-time invitation card; both auto-expire after the event.
 const eventPromo = createEventPromo(container);
+
+// Development preview only: discreet testnet banner. The default entry
+// is the visitor museum, exactly like production.
+if (isStudioPreview()) {
+  const banner = document.createElement('div');
+  banner.className = 'vg-preview-banner';
+  banner.textContent = 'Preview · testnet';
+  container.append(banner);
+  const robots = document.createElement('meta');
+  robots.name = 'robots';
+  robots.content = 'noindex,nofollow,noarchive';
+  document.head.append(robots);
+}
 
 // Desktop immersive hint: while pointer lock is engaged, a floating
 // pill stays visible the whole session so the visitor always knows Esc
@@ -243,6 +259,8 @@ function renderChrome(): void {
   }
   header.querySelector('[data-action="artists"]')!.textContent = text.nav.artists;
   header.querySelector('[data-action="panel"]')!.textContent = text.nav.access;
+  const studioButton = header.querySelector('[data-action="studio"]');
+  if (studioButton) studioButton.textContent = language() === 'es' ? 'Modo estudio' : 'Studio mode';
   header.querySelector('[data-action="help"]')!.setAttribute('aria-label', text.nav.help);
   followNav.label.textContent = text.social.follow;
   followNav.element.setAttribute('aria-label', text.social.followAria(PRIMARY_SOCIAL.name, PRIMARY_SOCIAL.handle));
@@ -337,6 +355,7 @@ async function createMuseum(): Promise<void> {
   loading.remove();
   mobileOnboarding.maybeShow();
   eventPromo.museumReady();
+  studio?.museumReady();
   const room = rooms.current;
   if (room) announceRoom(room, rooms.rooms.length);
 }
@@ -390,10 +409,42 @@ const tour = new GuidedTour({ museum, controls, toast, parent: container, reach,
 const viewer = new ArtworkViewer({ museum, controls, toast, parent: container, reach, options: settings.viewer });
 // La mappa grande della sala va sopra tutto il resto dell'interfaccia.
 const roomMap = new RoomMap(container, controls);
+
+// Studio mode (preview host only): editing layer over the real room.
+// Visitor entry stays the default; the header button or Acceso opens it.
+const studio = isStudioPreview()
+  ? new StudioMode({
+      container,
+      scene: museum.scene,
+      camera: museum.camera,
+      controls,
+      rooms,
+      onActivate: () => {
+        eventPromo.dismissPopup();
+        if (viewer.isActive) viewer.exit();
+        help.hidden = true;
+        directory.hidden = true;
+      },
+    })
+  : null;
+header.querySelector('[data-action="studio"]')?.addEventListener('click', () => studio?.activate());
+if (studio) {
+  header.querySelector('[data-action="panel"]')!.addEventListener('click', (event) => {
+    event.preventDefault();
+    studio.activate();
+  });
+}
 // Explicit tap/click only: the headphones badge starts the audio guide;
 // tapping the painting itself opens the close-up detail (description +
 // listen button), with no narration until the visitor taps listen.
 controls.onTap = (pointer) => {
+  if (studio?.active) {
+    if (studio.handleSceneTap(pointer)) return true;
+    const studioHit = pickArtworkPart(pointer, museum.camera, rooms.artworksRoot);
+    if (!studioHit) return false;
+    studio.openArtwork(artworkOf(studioHit.group).id);
+    return true;
+  }
   const hit = pickArtworkPart(pointer, museum.camera, rooms.artworksRoot);
   if (!hit) return false;
   return hit.part === 'badge' ? tour.requestStart(hit.group) : viewer.requestStart(hit.group);
@@ -410,7 +461,7 @@ let elapsed = 0;
 museum.onUpdate((delta) => {
   rooms.update(museum.camera.position, delta);
   viewer.update(delta);
-  const exploring = controls.enabled && !tour.isActive;
+  const exploring = controls.enabled && !tour.isActive && !studio?.active;
   const hit = exploring ? pickArtworkPart(SCREEN_CENTER, museum.camera, rooms.artworksRoot) : null;
   const looked = hit?.group ?? null;
   const near = looked !== null && isNear(looked);
@@ -424,6 +475,7 @@ museum.onUpdate((delta) => {
   aimHint.update(controls.isLocked && exploring, aimTarget(hit, near));
   elapsed += delta;
   animateTourBadges(elapsed);
+  studio?.update();
 });
 
 /** L'invito sotto il mirino: il pulsante dell'audioguida la avvia, il quadro si apre a tutto schermo; da lontano, avvicinarsi. */
@@ -490,4 +542,4 @@ loadCatalog()
   });
 
 // In sviluppo `museum`, `controls`, `rooms`, `tour`, `viewer`, `roomMap` e `startScreen` sono raggiungibili dalla console del browser, per il debug.
-if (import.meta.env.DEV) Object.assign(window, { museum, controls, rooms, tour, viewer, roomMap });
+if (import.meta.env.DEV) Object.assign(window, { museum, controls, rooms, tour, viewer, roomMap, studio });

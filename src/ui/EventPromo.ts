@@ -131,6 +131,8 @@ function checkoutButton(className: string): HTMLAnchorElement {
 export interface EventPromo {
   /** Call once the splash is gone and the visitor is inside. */
   museumReady: () => void;
+  /** Hide the invitation card (e.g. entering studio mode in preview). */
+  dismissPopup: () => void;
 }
 
 /**
@@ -138,7 +140,7 @@ export interface EventPromo {
  * Returns a no-op handle when the event is already over.
  */
 export function createEventPromo(container: HTMLElement): EventPromo {
-  if (!isEventPromoActive()) return { museumReady: () => {} };
+  if (!isEventPromoActive()) return { museumReady: () => {}, dismissPopup: () => {} };
 
   // --- Announcement bar above the navbar -------------------------------
   const bar = document.createElement('div');
@@ -264,7 +266,8 @@ export function createEventPromo(container: HTMLElement): EventPromo {
     document.pointerLockElement !== null ||
     container.querySelector('.naiam-loading') !== null ||
     container.querySelector('.mobile-onboarding:not([hidden])') !== null ||
-    container.querySelector('.naiam-help:not([hidden])') !== null;
+    container.querySelector('.naiam-help:not([hidden])') !== null ||
+    container.querySelector('.vg-studio:not([hidden])') !== null;
 
   const tryShowPopup = () => {
     if (popupSettled || !isEventPromoActive()) return;
@@ -281,5 +284,6 @@ export function createEventPromo(container: HTMLElement): EventPromo {
     museumReady: () => {
       if (!popupSettled) window.setTimeout(tryShowPopup, EVENT_PROMO.popupDelayMs);
     },
+    dismissPopup: () => settlePopup('dismissed'),
   };
 }

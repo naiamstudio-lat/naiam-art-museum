@@ -17,6 +17,9 @@ export default defineConfig({
         museumEn: resolve(root, 'en.html'),
         museumEs: resolve(root, 'es.html'),
         panel: resolve(root, 'panel.html'),
+        // Public artist open call: Cloudflare Pages clean URLs serve
+        // artist.html at /artist.
+        artist: resolve(root, 'artist.html'),
       },
     },
   },

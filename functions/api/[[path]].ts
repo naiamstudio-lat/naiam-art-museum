@@ -375,7 +375,16 @@ async function verifyTurnstile(
       action?: string;
     } | null;
     if (!data || data.success !== true) return 'failed';
-    if (data.hostname && !OWN_HOSTS.has(data.hostname) && data.hostname !== 'localhost') return 'failed';
+    // Cloudflare's documented test secret (1x000...) always passes and
+    // reports hostname example.com; only honor that when the test
+    // secret itself is configured (local development), never in prod.
+    const isTestSecret = secret.startsWith('1x0000000000000000000000000000000');
+    if (
+      data.hostname &&
+      !OWN_HOSTS.has(data.hostname) &&
+      data.hostname !== 'localhost' &&
+      !(isTestSecret && data.hostname === 'example.com')
+    ) return 'failed';
     if (data.action && data.action !== action) return 'failed';
     return 'ok';
   } catch {
@@ -517,13 +526,13 @@ async function storeImage(env: Env, key: string, bytes: ArrayBuffer, contentType
 const KV_REFERENCE_LIMIT_BYTES = 1_000_000_000;
 const R2_REFERENCE_LIMIT_BYTES = 10_000_000_000;
 
-async function kvUsage(env: Env, knownKeys: readonly string[] = []): Promise<{ count: number; bytes: number }> {
+async function kvUsage(env: Env, knownKeys: readonly string[] = [], prefixes: readonly string[] = ['artworks/', 'artists/', 'og/', 'applications/']): Promise<{ count: number; bytes: number }> {
   if (!env.IMAGES_KV) return { count: 0, bytes: 0 };
   let bytes = 0;
   const seen = new Set<string>();
   const missingSize: string[] = [];
   // Artwork images live under artworks/, artist profile photos under artists/.
-  for (const prefix of ['artworks/', 'artists/', 'og/']) {
+  for (const prefix of prefixes) {
     let cursor: string | undefined;
     do {
       const page = await env.IMAGES_KV.list({ prefix, cursor, limit: 1000 });
@@ -562,11 +571,11 @@ async function kvUsage(env: Env, knownKeys: readonly string[] = []): Promise<{ c
   return { count, bytes };
 }
 
-async function r2Usage(env: Env): Promise<{ count: number; bytes: number }> {
+async function r2Usage(env: Env, prefixes: readonly string[] = ['artworks/', 'artists/', 'og/', 'applications/']): Promise<{ count: number; bytes: number }> {
   if (!env.IMAGES) return { count: 0, bytes: 0 };
   let count = 0;
   let bytes = 0;
-  for (const prefix of ['artworks/', 'artists/', 'og/']) {
+  for (const prefix of prefixes) {
     let cursor: string | undefined;
     do {
       const page = await env.IMAGES.list({ prefix, cursor, limit: 1000 });
@@ -584,9 +593,11 @@ async function storageUsage(env: Env): Promise<Response> {
   const backend = env.IMAGES ? 'r2' : env.IMAGES_KV ? 'kv' : 'none';
   // Count both stores when both are bound: after an R2 migration the
   // older KV objects still occupy KV until they are cleaned up.
+  await ensureApplicationTables(env);
   const known = await env.DB.prepare(
     `SELECT image_key AS k FROM artworks WHERE image_key IS NOT NULL
-     UNION ALL SELECT photo_key AS k FROM artists WHERE photo_key IS NOT NULL`,
+     UNION ALL SELECT photo_key AS k FROM artists WHERE photo_key IS NOT NULL
+     UNION ALL SELECT image_key AS k FROM artist_application_works`,
   ).all<{ k: string }>();
   const knownKeys = known.results.map((row) => row.k);
   const [kv, r2] = await Promise.all([kvUsage(env, backend === 'kv' ? knownKeys : []), r2Usage(env)]);
@@ -601,11 +612,15 @@ async function storageUsage(env: Env): Promise<Response> {
   const artistPhotos = await env.DB.prepare(
     'SELECT COUNT(*) AS n FROM artists WHERE photo_key IS NOT NULL',
   ).first<{ n: number }>().catch(() => null);
+  const applicationImages = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM artist_application_works',
+  ).first<{ n: number }>().catch(() => null);
   return json({
     backend,
     imageCount: count,
     artworkImages: uploaded?.n ?? 0,
     artistPhotos: artistPhotos?.n ?? 0,
+    applicationImages: applicationImages?.n ?? 0,
     usedBytes: bytes,
     limitBytes,
     limitLabel:
@@ -616,7 +631,7 @@ async function storageUsage(env: Env): Promise<Response> {
     status,
     breakdown: { kv, r2 },
     checkedAt: nowIso(),
-    note: 'Counts only images stored through the panel (paintings, artist profile photos and generated room share-card images). Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
+    note: 'Counts only images stored through the panel and artist applications (paintings, artist profile photos, generated room share-card images and private application artworks). Demo paintings are static site assets and do not use this storage. Daily KV operation quotas (reads/writes) are not measured here.',
   });
 }
 async function deleteImage(env: Env, key: string | null): Promise<void> {
@@ -817,6 +832,567 @@ async function catalog(
   );
 }
 
+
+// ------------------------------------------------------- artist applications
+//
+// Public open call at /artist. The quota is race-safe by construction:
+// a slot and the exact declared upload bytes are reserved with ONE
+// conditional UPDATE on the singleton quota row BEFORE any file is
+// uploaded. Only reservations that won that atomic update may submit,
+// and the submit enforces total bytes <= reserved bytes, so nobody can
+// fill the form, upload, and then fail because the quota filled up
+// meanwhile. Reservations expire (30 min) and release their slot/bytes;
+// submission is idempotent per client-generated key; applicant files
+// live under applications/ and are served only to the admin.
+
+const APPLICATION_MAX_FILES = 4;
+const APPLICATION_MAX_FILE_BYTES = 4 * 1024 * 1024;
+const APPLICATION_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+const APPLICATION_DEFAULT_MAX = 40;
+const APPLICATION_DEFAULT_BUDGET_BYTES = 256 * 1024 * 1024;
+// Never let applications push total KV usage past 80% of the 1 GB
+// reference limit: a 200 MB safety margin stays for rooms/OG images.
+const APPLICATION_KV_SAFETY_CAP_BYTES = 800 * 1000 * 1000;
+const APPLICATION_R2_SAFETY_CAP_BYTES = 8 * 1000 * 1000 * 1000;
+const APPLICATION_RESERVATION_MINUTES = 30;
+const APPLICATION_STATUSES = new Set(['new', 'reviewed', 'accepted', 'rejected']);
+
+interface ApplicationQuota {
+  max_applications: number;
+  budget_bytes: number;
+  used_applications: number;
+  reserved_bytes: number;
+}
+interface ApplicationSettings {
+  open: boolean;
+  maxApplications: number;
+  budgetBytes: number;
+}
+
+async function ensureApplicationTables(env: Env): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS artist_applications (
+      id TEXT PRIMARY KEY,
+      idempotency_key TEXT UNIQUE NOT NULL,
+      artist_name TEXT NOT NULL,
+      real_name TEXT,
+      email TEXT NOT NULL,
+      city TEXT NOT NULL DEFAULT '',
+      country TEXT NOT NULL DEFAULT '',
+      discipline TEXT NOT NULL DEFAULT '',
+      bio TEXT NOT NULL DEFAULT '',
+      instagram_url TEXT,
+      website_url TEXT,
+      portfolio_url TEXT,
+      exhibition_title TEXT,
+      artwork_count INTEGER,
+      message TEXT NOT NULL DEFAULT '',
+      locale TEXT NOT NULL DEFAULT 'es',
+      status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','reviewed','accepted','rejected')),
+      reserved_bytes INTEGER NOT NULL DEFAULT 0,
+      actual_bytes INTEGER NOT NULL DEFAULT 0,
+      accepted_artist_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS artist_application_works (
+      id TEXT PRIMARY KEY,
+      application_id TEXT NOT NULL REFERENCES artist_applications(id),
+      title TEXT NOT NULL DEFAULT '',
+      technique TEXT NOT NULL DEFAULT '',
+      year TEXT NOT NULL DEFAULT '',
+      image_key TEXT UNIQUE NOT NULL,
+      content_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_application_works_app ON artist_application_works(application_id, sort_order)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS artist_application_quota (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      max_applications INTEGER NOT NULL,
+      budget_bytes INTEGER NOT NULL,
+      used_applications INTEGER NOT NULL DEFAULT 0,
+      reserved_bytes INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT ''
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS artist_application_reservations (
+      id TEXT PRIMARY KEY,
+      idempotency_key TEXT UNIQUE NOT NULL,
+      email_hash TEXT NOT NULL,
+      ip_hash TEXT NOT NULL,
+      declared_bytes INTEGER NOT NULL DEFAULT 0,
+      file_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','submitting','committed','released','expired')),
+      application_id TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_application_reservations_status ON artist_application_reservations(status, expires_at)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS artist_application_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ip_hash TEXT NOT NULL,
+      email_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_application_attempts ON artist_application_attempts(ip_hash, email_hash, created_at)'),
+    env.DB.prepare(
+      'INSERT OR IGNORE INTO artist_application_quota (id, max_applications, budget_bytes, used_applications, reserved_bytes, updated_at) VALUES (1, ?, ?, 0, 0, ?)',
+    ).bind(APPLICATION_DEFAULT_MAX, APPLICATION_DEFAULT_BUDGET_BYTES, nowIso()),
+  ]);
+}
+
+async function applicationSettings(env: Env): Promise<ApplicationSettings> {
+  const settings: ApplicationSettings = {
+    open: true,
+    maxApplications: APPLICATION_DEFAULT_MAX,
+    budgetBytes: APPLICATION_DEFAULT_BUDGET_BYTES,
+  };
+  const rows = await env.DB.prepare(
+    "SELECT key, value FROM settings WHERE key IN ('artist_applications_open', 'artist_applications_max', 'artist_applications_budget_mb')",
+  ).all<{ key: string; value: string }>().catch(() => ({ results: [] as { key: string; value: string }[] }));
+  for (const row of rows.results) {
+    if (row.key === 'artist_applications_open') settings.open = row.value !== '0';
+    if (row.key === 'artist_applications_max') {
+      const n = Math.floor(Number(row.value));
+      if (Number.isFinite(n) && n >= 1 && n <= 500) settings.maxApplications = n;
+    }
+    if (row.key === 'artist_applications_budget_mb') {
+      const n = Number(row.value);
+      if (Number.isFinite(n) && n >= 1 && n <= 8192) settings.budgetBytes = Math.floor(n * 1024 * 1024);
+    }
+  }
+  // Keep the quota row's caps in sync with admin settings; counters
+  // (used/reserved) are only ever moved by the atomic reserve/release.
+  await env.DB.prepare(
+    'UPDATE artist_application_quota SET max_applications = ?, budget_bytes = ?, updated_at = ? WHERE id = 1 AND (max_applications != ? OR budget_bytes != ?)',
+  ).bind(settings.maxApplications, settings.budgetBytes, nowIso(), settings.maxApplications, settings.budgetBytes).run();
+  return settings;
+}
+
+async function applicationQuota(env: Env): Promise<ApplicationQuota> {
+  const row = await env.DB.prepare(
+    'SELECT max_applications, budget_bytes, used_applications, reserved_bytes FROM artist_application_quota WHERE id = 1',
+  ).first<ApplicationQuota>();
+  return row ?? {
+    max_applications: APPLICATION_DEFAULT_MAX,
+    budget_bytes: APPLICATION_DEFAULT_BUDGET_BYTES,
+    used_applications: 0,
+    reserved_bytes: 0,
+  };
+}
+
+function d1Changes(result: unknown): number {
+  return (result as { meta?: { changes?: number } })?.meta?.changes ?? 0;
+}
+
+/** Release one reservation's slot+bytes exactly once (status-gated). */
+async function releaseReservation(env: Env, reservationId: string, nextStatus: 'released' | 'expired'): Promise<boolean> {
+  const row = await env.DB.prepare(
+    'SELECT declared_bytes, status FROM artist_application_reservations WHERE id = ?',
+  ).bind(reservationId).first<{ declared_bytes: number; status: string }>();
+  if (!row || (row.status !== 'active' && row.status !== 'submitting')) return false;
+  const claimed = await env.DB.prepare(
+    "UPDATE artist_application_reservations SET status = ?, updated_at = ? WHERE id = ? AND status IN ('active','submitting')",
+  ).bind(nextStatus, nowIso(), reservationId).run();
+  if (!d1Changes(claimed)) return false;
+  await env.DB.prepare(
+    `UPDATE artist_application_quota
+        SET used_applications = MAX(0, used_applications - 1),
+            reserved_bytes = MAX(0, reserved_bytes - ?),
+            updated_at = ?
+      WHERE id = 1`,
+  ).bind(row.declared_bytes, nowIso()).run();
+  return true;
+}
+
+async function cleanupExpiredReservations(env: Env): Promise<void> {
+  const expired = await env.DB.prepare(
+    "SELECT id FROM artist_application_reservations WHERE status IN ('active','submitting') AND expires_at <= ? LIMIT 50",
+  ).bind(nowIso()).all<{ id: string }>();
+  for (const row of expired.results) await releaseReservation(env, row.id, 'expired');
+  // Attempts only matter for the rate-limit windows.
+  await env.DB.prepare('DELETE FROM artist_application_attempts WHERE created_at < ?')
+    .bind(new Date(Date.now() - 2 * 86_400_000).toISOString()).run().catch(() => undefined);
+}
+
+/** Delete application files no committed application references. */
+async function cleanupOrphanApplicationFiles(env: Env): Promise<number> {
+  const referenced = new Set(
+    (await env.DB.prepare('SELECT image_key FROM artist_application_works').all<{ image_key: string }>())
+      .results.map((row) => row.image_key),
+  );
+  const keys: string[] = [];
+  if (env.IMAGES) {
+    let cursor: string | undefined;
+    do {
+      const page = await env.IMAGES.list({ prefix: 'applications/', cursor, limit: 1000 });
+      keys.push(...page.objects.map((object) => object.key));
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor && keys.length < 5000);
+  }
+  if (env.IMAGES_KV) {
+    let cursor: string | undefined;
+    do {
+      const page = await env.IMAGES_KV.list({ prefix: 'applications/', cursor, limit: 1000 });
+      keys.push(...page.keys.map((key) => key.name));
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor && keys.length < 5000);
+  }
+  let deleted = 0;
+  for (const key of keys) {
+    if (referenced.has(key)) continue;
+    const reservationId = key.split('/')[1] ?? '';
+    const reservation = reservationId
+      ? await env.DB.prepare('SELECT status FROM artist_application_reservations WHERE id = ?')
+          .bind(reservationId).first<{ status: string }>()
+      : null;
+    // Keep files of an in-flight submit; everything else unreferenced
+    // is an orphan from a failed/abandoned submission.
+    if (reservation && (reservation.status === 'active' || reservation.status === 'submitting')) continue;
+    await deleteImage(env, key);
+    deleted++;
+  }
+  return deleted;
+}
+
+/** Bytes applications may still reserve, honoring the storage safety cap. */
+async function applicationAllowanceBytes(env: Env, settings: ApplicationSettings): Promise<number> {
+  const otherPrefixes = ['artworks/', 'artists/', 'og/'];
+  const [kv, r2] = await Promise.all([
+    kvUsage(env, [], otherPrefixes),
+    r2Usage(env, otherPrefixes),
+  ]);
+  const otherBytes = kv.bytes + r2.bytes;
+  const safetyCap = env.IMAGES ? APPLICATION_R2_SAFETY_CAP_BYTES : APPLICATION_KV_SAFETY_CAP_BYTES;
+  return Math.max(0, Math.min(settings.budgetBytes, safetyCap - otherBytes));
+}
+
+async function applicationStatus(env: Env): Promise<Response> {
+  await ensureApplicationTables(env);
+  await cleanupExpiredReservations(env);
+  const settings = await applicationSettings(env);
+  const quota = await applicationQuota(env);
+  const allowance = await applicationAllowanceBytes(env, settings);
+  const remainingSlots = Math.max(0, quota.max_applications - quota.used_applications);
+  const remainingBytes = Math.max(0, allowance - quota.reserved_bytes);
+  const open = settings.open && remainingSlots > 0 && remainingBytes > 0;
+  return json({
+    open,
+    closedByAdmin: !settings.open,
+    remainingSlots,
+    maxApplications: quota.max_applications,
+    maxFiles: APPLICATION_MAX_FILES,
+    maxFileBytes: APPLICATION_MAX_FILE_BYTES,
+    maxTotalBytes: APPLICATION_MAX_TOTAL_BYTES,
+    remainingBytes,
+  });
+}
+
+function validIdempotencyKey(value: unknown): string | null {
+  const key = cleanText(value, 80);
+  return /^[A-Za-z0-9_-]{16,80}$/.test(key) ? key : null;
+}
+
+async function reserveApplication(request: Request, env: Env): Promise<Response> {
+  if (!csrfOk(request)) return fail(403, 'csrf check failed');
+  const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+  const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
+  const captcha = captchaGate(await verifyTurnstile(env, body.turnstileToken, ip, 'artist-application'));
+  if (captcha) return captcha;
+  const idempotencyKey = validIdempotencyKey(body.idempotencyKey);
+  const email = cleanText(body.email, 254).toLowerCase();
+  if (!idempotencyKey) return fail(400, 'idempotency key required');
+  if (!isEmail(email)) return fail(400, 'valid email required');
+  const fileSizes = Array.isArray(body.fileSizes) ? body.fileSizes : null;
+  if (!fileSizes || fileSizes.length > APPLICATION_MAX_FILES) {
+    return fail(400, `up to ${APPLICATION_MAX_FILES} artwork files`);
+  }
+  let declaredBytes = 0;
+  for (const size of fileSizes) {
+    if (typeof size !== 'number' || !Number.isInteger(size) || size < 0 || size > APPLICATION_MAX_FILE_BYTES) {
+      return fail(400, 'each artwork file must be at most 4 MB');
+    }
+    declaredBytes += size;
+  }
+  if (declaredBytes > APPLICATION_MAX_TOTAL_BYTES) return fail(400, 'artwork files total at most 12 MB');
+
+  await ensureApplicationTables(env);
+  await cleanupExpiredReservations(env);
+  const emailHash = await sha256Hex(email);
+  const ipHash = await sha256Hex(ip);
+
+  // Idempotent retry: the same key returns its existing reservation
+  // instead of consuming a second slot.
+  const existing = await env.DB.prepare(
+    'SELECT id, status, declared_bytes, application_id, expires_at FROM artist_application_reservations WHERE idempotency_key = ?',
+  ).bind(idempotencyKey).first<{ id: string; status: string; declared_bytes: number; application_id: string | null; expires_at: string }>();
+  if (existing && (existing.status === 'active' || existing.status === 'submitting')) {
+    if (existing.declared_bytes !== declaredBytes) {
+      return fail(409, 'this submission key was already used with different files; reload and try again');
+    }
+    return json({ reservationId: existing.id, expiresAt: existing.expires_at, reservedBytes: existing.declared_bytes });
+  }
+  if (existing && existing.status === 'committed') {
+    return json({ alreadySubmitted: true, applicationId: existing.application_id });
+  }
+  if (existing) {
+    await env.DB.prepare('DELETE FROM artist_application_reservations WHERE id = ?').bind(existing.id).run();
+  }
+
+  // Rate limit fresh reservations per IP/email (retries above bypass).
+  const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+  const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
+  const attempts = await env.DB.prepare(
+    `SELECT
+       (SELECT COUNT(*) FROM artist_application_attempts WHERE ip_hash = ? AND created_at > ?) AS ip_n,
+       (SELECT COUNT(*) FROM artist_application_attempts WHERE email_hash = ? AND created_at > ?) AS email_n`,
+  ).bind(ipHash, hourAgo, emailHash, dayAgo).first<{ ip_n: number; email_n: number }>();
+  if ((attempts?.ip_n ?? 0) >= 20 || (attempts?.email_n ?? 0) >= 5) {
+    return json({ error: 'too many attempts, try again later', code: 'rate_limited' }, 429);
+  }
+  await env.DB.prepare('INSERT INTO artist_application_attempts (ip_hash, email_hash, created_at) VALUES (?, ?, ?)')
+    .bind(ipHash, emailHash, nowIso()).run();
+
+  const settings = await applicationSettings(env);
+  if (!settings.open) return json({ error: 'applications are closed', code: 'applications_closed' }, 409);
+  const allowance = await applicationAllowanceBytes(env, settings);
+
+  // THE atomic gate: one conditional UPDATE claims the slot and the
+  // bytes. Concurrent requests serialize in D1; only winners proceed.
+  const claimed = await env.DB.prepare(
+    `UPDATE artist_application_quota
+        SET used_applications = used_applications + 1,
+            reserved_bytes = reserved_bytes + ?,
+            updated_at = ?
+      WHERE id = 1
+        AND used_applications < max_applications
+        AND reserved_bytes + ? <= ?`,
+  ).bind(declaredBytes, nowIso(), declaredBytes, allowance).run();
+  if (!d1Changes(claimed)) {
+    return json({ error: 'application quota is full', code: 'quota_full' }, 409);
+  }
+
+  const reservationId = crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + APPLICATION_RESERVATION_MINUTES * 60_000).toISOString();
+  try {
+    await env.DB.prepare(
+      `INSERT INTO artist_application_reservations
+         (id, idempotency_key, email_hash, ip_hash, declared_bytes, file_count, status, expires_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+    ).bind(reservationId, idempotencyKey, emailHash, ipHash, declaredBytes, fileSizes.length, expiresAt, nowIso(), nowIso()).run();
+  } catch (error) {
+    // Lost a same-key race: give the slot/bytes back and answer with
+    // the winner's reservation.
+    await env.DB.prepare(
+      `UPDATE artist_application_quota
+          SET used_applications = MAX(0, used_applications - 1),
+              reserved_bytes = MAX(0, reserved_bytes - ?),
+              updated_at = ?
+        WHERE id = 1`,
+    ).bind(declaredBytes, nowIso()).run();
+    if (isUniqueConstraintError(error)) {
+      const winner = await env.DB.prepare(
+        'SELECT id, expires_at, declared_bytes FROM artist_application_reservations WHERE idempotency_key = ?',
+      ).bind(idempotencyKey).first<{ id: string; expires_at: string; declared_bytes: number }>();
+      if (winner) return json({ reservationId: winner.id, expiresAt: winner.expires_at, reservedBytes: winner.declared_bytes });
+    }
+    throw error;
+  }
+  return json({ reservationId, expiresAt, reservedBytes: declaredBytes }, 201);
+}
+
+function instagramUrl(value: unknown): string | null | undefined {
+  const raw = cleanText(value, 300);
+  if (!raw) return null;
+  const handle = raw.replace(/^@/, '');
+  if (/^[A-Za-z0-9._]{1,30}$/.test(handle) && !raw.includes('/')) {
+    return `https://www.instagram.com/${handle}/`;
+  }
+  return httpsUrl(raw, 300) ?? undefined;
+}
+
+async function submitApplication(request: Request, env: Env): Promise<Response> {
+  if (!csrfOk(request)) return fail(403, 'csrf check failed');
+  const contentLength = Number(request.headers.get('content-length') ?? 0);
+  if (contentLength > APPLICATION_MAX_TOTAL_BYTES + 1024 * 1024) {
+    return fail(413, 'submission is too large');
+  }
+  const form = await request.formData().catch(() => null);
+  if (!form) return fail(400, 'multipart form required');
+  const idempotencyKey = validIdempotencyKey(form.get('idempotencyKey'));
+  const reservationId = cleanText(form.get('reservationId'), 80);
+  if (!idempotencyKey || !reservationId) return fail(400, 'reservation required');
+
+  await ensureApplicationTables(env);
+  // Double submit of an already-committed application: same answer.
+  const committed = await env.DB.prepare('SELECT id FROM artist_applications WHERE idempotency_key = ?')
+    .bind(idempotencyKey).first<{ id: string }>();
+  if (committed) return json({ ok: true, applicationId: committed.id, alreadySubmitted: true });
+
+  const reservation = await env.DB.prepare(
+    'SELECT id, email_hash, declared_bytes, status, expires_at FROM artist_application_reservations WHERE id = ? AND idempotency_key = ?',
+  ).bind(reservationId, idempotencyKey).first<{ id: string; email_hash: string; declared_bytes: number; status: string; expires_at: string }>();
+  if (!reservation) return fail(409, 'reservation not found; reload and try again');
+  if (reservation.status === 'committed') {
+    const app = await env.DB.prepare('SELECT id FROM artist_applications WHERE idempotency_key = ?')
+      .bind(idempotencyKey).first<{ id: string }>();
+    return json({ ok: true, applicationId: app?.id ?? null, alreadySubmitted: true });
+  }
+  if (reservation.status === 'submitting') {
+    return json({ error: 'submission already in progress', code: 'submission_in_progress' }, 409);
+  }
+  if (reservation.status !== 'active' || reservation.expires_at <= nowIso()) {
+    await releaseReservation(env, reservation.id, 'expired');
+    return json({ error: 'reservation expired; reload and try again', code: 'reservation_expired' }, 409);
+  }
+
+  // Validate everything BEFORE claiming/uploading, so a fixable error
+  // keeps the reservation alive and the artist can correct and resend.
+  const artistName = cleanLine(form.get('artistName'), 120);
+  const realName = cleanLine(form.get('realName'), 120) || null;
+  const email = cleanText(form.get('email'), 254).toLowerCase();
+  const city = cleanLine(form.get('city'), 120);
+  const country = cleanLine(form.get('country'), 120);
+  const discipline = cleanLine(form.get('discipline'), 200);
+  const bio = cleanText(form.get('bio'), 1500);
+  const exhibitionTitle = cleanLine(form.get('exhibitionTitle'), 160) || null;
+  const message = cleanText(form.get('message'), 2000);
+  const locale = cleanText(form.get('locale'), 5) === 'en' ? 'en' : 'es';
+  if (!artistName) return fail(400, 'artist name required');
+  if (!isEmail(email)) return fail(400, 'valid email required');
+  if ((await sha256Hex(email)) !== reservation.email_hash) {
+    return fail(400, 'email does not match the reservation');
+  }
+  if (!city || !country) return fail(400, 'city and country required');
+  if (!discipline) return fail(400, 'discipline or technique required');
+  if (bio.length < 20) return fail(400, 'tell us a little more about your work (bio)');
+  if (cleanText(form.get('termsAccepted'), 10) !== '1') {
+    return fail(400, 'you must accept the application terms');
+  }
+  const instagram = instagramUrl(form.get('instagram'));
+  if (instagram === undefined) return fail(400, 'Instagram must be a handle or a valid https URL');
+  const websiteRaw = cleanText(form.get('website'), 500);
+  const website = websiteRaw ? httpsUrl(websiteRaw, 500) : null;
+  if (websiteRaw && !website) return fail(400, 'website must be a valid https URL');
+  const portfolioRaw = cleanText(form.get('portfolio'), 500);
+  const portfolio = portfolioRaw ? httpsUrl(portfolioRaw, 500) : null;
+  if (portfolioRaw && !portfolio) return fail(400, 'portfolio must be a valid https URL');
+  const artworkCountRaw = cleanText(form.get('artworkCount'), 10);
+  let artworkCount: number | null = null;
+  if (artworkCountRaw) {
+    const n = Number(artworkCountRaw);
+    if (!Number.isInteger(n) || n < 0 || n > 500) return fail(400, 'artwork count must be between 0 and 500');
+    artworkCount = n;
+  }
+
+  interface PendingWork { title: string; technique: string; year: string; bytes: ArrayBuffer; contentType: string }
+  const works: PendingWork[] = [];
+  let actualBytes = 0;
+  for (let i = 1; i <= APPLICATION_MAX_FILES; i++) {
+    const file = form.get(`work${i}`);
+    if (!(file instanceof File) || file.size === 0) continue;
+    if (file.size > APPLICATION_MAX_FILE_BYTES) return fail(400, 'each artwork file must be at most 4 MB');
+    const bytes = await file.arrayBuffer();
+    const sniffed = sniffImageType(new Uint8Array(bytes.slice(0, 16)));
+    if (!sniffed || !IMAGE_TYPES[sniffed]) {
+      return fail(400, 'only JPEG, PNG, WebP, AVIF or GIF images are accepted');
+    }
+    actualBytes += bytes.byteLength;
+    works.push({
+      title: cleanLine(form.get(`work${i}Title`), 200),
+      technique: cleanLine(form.get(`work${i}Technique`), 200),
+      year: cleanLine(form.get(`work${i}Year`), 40),
+      bytes,
+      contentType: sniffed,
+    });
+  }
+  if (actualBytes > reservation.declared_bytes) {
+    return fail(400, 'uploaded files exceed the reserved size; reload and try again');
+  }
+
+  // Claim the reservation atomically; a concurrent double submit gets
+  // submission_in_progress and its retry returns the committed result.
+  const claim = await env.DB.prepare(
+    `UPDATE artist_application_reservations
+        SET status = 'submitting',
+            expires_at = ?,
+            updated_at = ?
+      WHERE id = ? AND status = 'active' AND expires_at > ?`,
+  ).bind(
+    new Date(Date.now() + APPLICATION_RESERVATION_MINUTES * 60_000).toISOString(),
+    nowIso(), reservation.id, nowIso(),
+  ).run();
+  if (!d1Changes(claim)) {
+    return json({ error: 'submission already in progress', code: 'submission_in_progress' }, 409);
+  }
+
+  const applicationId = crypto.randomUUID();
+  const uploadedKeys: string[] = [];
+  try {
+    const workRows: { id: string; title: string; technique: string; year: string; key: string; contentType: string; size: number }[] = [];
+    for (const work of works) {
+      const key = `applications/${reservation.id}/${crypto.randomUUID()}.${IMAGE_TYPES[work.contentType]}`;
+      await storeImage(env, key, work.bytes, work.contentType);
+      uploadedKeys.push(key);
+      workRows.push({
+        id: crypto.randomUUID(), title: work.title, technique: work.technique, year: work.year,
+        key, contentType: work.contentType, size: work.bytes.byteLength,
+      });
+    }
+    const statements = [
+      env.DB.prepare(
+        `INSERT INTO artist_applications
+           (id, idempotency_key, artist_name, real_name, email, city, country, discipline, bio,
+            instagram_url, website_url, portfolio_url, exhibition_title, artwork_count, message,
+            locale, status, reserved_bytes, actual_bytes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)`,
+      ).bind(
+        applicationId, idempotencyKey, artistName, realName, email, city, country, discipline, bio,
+        instagram, website, portfolio, exhibitionTitle, artworkCount, message, locale,
+        reservation.declared_bytes, actualBytes, nowIso(), nowIso(),
+      ),
+      ...workRows.map((work, index) =>
+        env.DB.prepare(
+          `INSERT INTO artist_application_works
+             (id, application_id, title, technique, year, image_key, content_type, size_bytes, sort_order, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(work.id, applicationId, work.title, work.technique, work.year, work.key, work.contentType, work.size, index, nowIso()),
+      ),
+      env.DB.prepare(
+        "UPDATE artist_application_reservations SET status = 'committed', application_id = ?, updated_at = ? WHERE id = ? AND status = 'submitting'",
+      ).bind(applicationId, nowIso(), reservation.id),
+      // Free the unused part of the reservation (declared - actual).
+      env.DB.prepare(
+        `UPDATE artist_application_quota
+            SET reserved_bytes = MAX(0, reserved_bytes - ?), updated_at = ?
+          WHERE id = 1`,
+      ).bind(reservation.declared_bytes - actualBytes, nowIso()),
+    ];
+    await env.DB.batch(statements);
+  } catch (error) {
+    for (const key of uploadedKeys) await deleteImage(env, key);
+    if (isUniqueConstraintError(error)) {
+      const app = await env.DB.prepare('SELECT id FROM artist_applications WHERE idempotency_key = ?')
+        .bind(idempotencyKey).first<{ id: string }>();
+      if (app) return json({ ok: true, applicationId: app.id, alreadySubmitted: true });
+    }
+    // Storage/DB hiccup: hand the reservation back so the artist can
+    // resend without losing their slot. Partial files are deleted.
+    await env.DB.prepare(
+      `UPDATE artist_application_reservations
+          SET status = 'active', expires_at = ?, updated_at = ?
+        WHERE id = ? AND status = 'submitting'`,
+    ).bind(
+      new Date(Date.now() + APPLICATION_RESERVATION_MINUTES * 60_000).toISOString(),
+      nowIso(), reservation.id,
+    ).run().catch(() => undefined);
+    throw error;
+  }
+  return json({ ok: true, applicationId }, 201);
+}
+
 // ---------------------------------------------------------------- routing
 
 export async function onRequest(context: Context): Promise<Response> {
@@ -844,6 +1420,28 @@ export async function onRequest(context: Context): Promise<Response> {
         country,
         suggestedLocale: country && SPANISH_SPEAKING_COUNTRIES.has(country) ? 'es' : 'en',
       });
+    }
+    if (method === 'GET' && path === '/api/artist-applications/status') {
+      return applicationStatus(env);
+    }
+    if (method === 'POST' && path === '/api/artist-applications/reserve') {
+      return reserveApplication(request, env);
+    }
+    if (method === 'POST' && path === '/api/artist-applications') {
+      return submitApplication(request, env);
+    }
+    if (method === 'POST' && path === '/api/artist-applications/release') {
+      if (!csrfOk(request)) return fail(403, 'csrf check failed');
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const reservationId = cleanText(body.reservationId, 80);
+      const key = validIdempotencyKey(body.idempotencyKey);
+      if (!reservationId || !key) return fail(400, 'reservation required');
+      await ensureApplicationTables(env);
+      const row = await env.DB.prepare(
+        'SELECT id FROM artist_application_reservations WHERE id = ? AND idempotency_key = ?',
+      ).bind(reservationId, key).first<{ id: string }>();
+      if (row) await releaseReservation(env, row.id, 'released');
+      return json({ ok: true });
     }
     if (method === 'GET' && path === '/api/catalog') {
       return catalog(env, await currentUser(request, env), {
@@ -1360,6 +1958,226 @@ export async function onRequest(context: Context): Promise<Response> {
         )
         .run();
       return json({ ok: true, artwork: { id: artworkId, image: imageKey ? `/api/images/${imageKey}` : imageUrl } });
+    }
+
+
+    // ---- admin: artist applications ----------------------------------
+    if (method === 'GET' && path === '/api/admin/applications') {
+      if (!isAdmin) return fail(403, 'not allowed for this account');
+      await ensureApplicationTables(env);
+      await cleanupExpiredReservations(env);
+      await cleanupOrphanApplicationFiles(env).catch(() => 0);
+      const settings = await applicationSettings(env);
+      const quota = await applicationQuota(env);
+      const allowance = await applicationAllowanceBytes(env, settings);
+      const applications = await env.DB.prepare(
+        `SELECT a.*, (SELECT COUNT(*) FROM artist_application_works w WHERE w.application_id = a.id) AS work_count
+           FROM artist_applications a ORDER BY a.created_at DESC LIMIT 200`,
+      ).all();
+      const activeReservations = await env.DB.prepare(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(declared_bytes),0) AS bytes FROM artist_application_reservations WHERE status IN ('active','submitting')",
+      ).first<{ n: number; bytes: number }>();
+      return json({
+        settings: {
+          open: settings.open,
+          maxApplications: settings.maxApplications,
+          budgetMb: Math.round(settings.budgetBytes / 1024 / 1024),
+        },
+        quota: {
+          usedApplications: quota.used_applications,
+          maxApplications: quota.max_applications,
+          remainingSlots: Math.max(0, quota.max_applications - quota.used_applications),
+          reservedBytes: quota.reserved_bytes,
+          budgetBytes: quota.budget_bytes,
+          allowanceBytes: allowance,
+          remainingBytes: Math.max(0, allowance - quota.reserved_bytes),
+          activeReservations: activeReservations?.n ?? 0,
+          activeReservationBytes: activeReservations?.bytes ?? 0,
+          maxFiles: APPLICATION_MAX_FILES,
+          maxFileBytes: APPLICATION_MAX_FILE_BYTES,
+          maxTotalBytes: APPLICATION_MAX_TOTAL_BYTES,
+        },
+        applications: applications.results,
+      });
+    }
+    if (method === 'PUT' && path === '/api/admin/applications/settings') {
+      if (!isAdmin) return fail(403, 'not allowed for this account');
+      await ensureApplicationTables(env);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const open = body.open;
+      const maxApplications = Number(body.maxApplications);
+      const budgetMb = Number(body.budgetMb);
+      if (typeof open !== 'boolean') return fail(400, 'open must be true or false');
+      if (!Number.isInteger(maxApplications) || maxApplications < 1 || maxApplications > 500) {
+        return fail(400, 'max applications must be a whole number between 1 and 500');
+      }
+      if (!Number.isFinite(budgetMb) || budgetMb < 16 || budgetMb > 800) {
+        return fail(400, 'application storage budget must be between 16 and 800 MB');
+      }
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO settings (key, value, updated_at) VALUES ('artist_applications_open', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        ).bind(open ? '1' : '0', nowIso()),
+        env.DB.prepare(
+          "INSERT INTO settings (key, value, updated_at) VALUES ('artist_applications_max', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        ).bind(String(maxApplications), nowIso()),
+        env.DB.prepare(
+          "INSERT INTO settings (key, value, updated_at) VALUES ('artist_applications_budget_mb', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        ).bind(String(Math.floor(budgetMb)), nowIso()),
+      ]);
+      const settings = await applicationSettings(env);
+      return json({ ok: true, settings: { open: settings.open, maxApplications: settings.maxApplications, budgetMb: Math.round(settings.budgetBytes / 1024 / 1024) } });
+    }
+    const applicationImageMatch = path.match(/^\/api\/admin\/applications\/([^/]+)\/works\/([^/]+)\/image$/);
+    if (applicationImageMatch && method === 'GET') {
+      if (!isAdmin) return fail(403, 'not allowed for this account');
+      await ensureApplicationTables(env);
+      const work = await env.DB.prepare(
+        'SELECT image_key, content_type FROM artist_application_works WHERE application_id = ? AND id = ?',
+      ).bind(decodeURIComponent(applicationImageMatch[1]), decodeURIComponent(applicationImageMatch[2]))
+        .first<{ image_key: string; content_type: string }>();
+      if (!work) return fail(404, 'application artwork not found');
+      const headers = {
+        'content-type': work.content_type,
+        'cache-control': 'no-store',
+        'content-disposition': 'inline',
+        'x-content-type-options': 'nosniff',
+      };
+      if (env.IMAGES) {
+        const object = await env.IMAGES.get(work.image_key);
+        if (object) return new Response(object.body, { headers });
+      }
+      if (env.IMAGES_KV) {
+        const { value } = await env.IMAGES_KV.getWithMetadata(work.image_key, 'arrayBuffer');
+        if (value) return new Response(value, { headers });
+      }
+      return fail(404, 'application artwork not found');
+    }
+    const applicationMatch = path.match(/^\/api\/admin\/applications\/([^/]+)$/);
+    if (applicationMatch && method === 'GET') {
+      if (!isAdmin) return fail(403, 'not allowed for this account');
+      await ensureApplicationTables(env);
+      const application = await env.DB.prepare('SELECT * FROM artist_applications WHERE id = ?')
+        .bind(decodeURIComponent(applicationMatch[1])).first();
+      if (!application) return fail(404, 'application not found');
+      const works = await env.DB.prepare(
+        'SELECT id, title, technique, year, content_type, size_bytes, sort_order FROM artist_application_works WHERE application_id = ? ORDER BY sort_order',
+      ).bind(decodeURIComponent(applicationMatch[1])).all();
+      return json({ application, works: works.results });
+    }
+    if (applicationMatch && method === 'PATCH') {
+      if (!isAdmin) return fail(403, 'not allowed for this account');
+      await ensureApplicationTables(env);
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const status = cleanText(body.status, 20);
+      if (!APPLICATION_STATUSES.has(status)) return fail(400, 'status must be new, reviewed, accepted or rejected');
+      const result = await env.DB.prepare(
+        'UPDATE artist_applications SET status = ?, updated_at = ? WHERE id = ?',
+      ).bind(status, nowIso(), decodeURIComponent(applicationMatch[1])).run();
+      if (!d1Changes(result)) return fail(404, 'application not found');
+      return json({ ok: true, status });
+    }
+    if (applicationMatch && method === 'DELETE') {
+      if (!isAdmin) return fail(403, 'not allowed for this account');
+      await ensureApplicationTables(env);
+      const applicationId = decodeURIComponent(applicationMatch[1]);
+      const application = await env.DB.prepare(
+        'SELECT actual_bytes FROM artist_applications WHERE id = ?',
+      ).bind(applicationId).first<{ actual_bytes: number }>();
+      if (!application) return fail(404, 'application not found');
+      const works = await env.DB.prepare(
+        'SELECT image_key FROM artist_application_works WHERE application_id = ?',
+      ).bind(applicationId).all<{ image_key: string }>();
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM artist_application_works WHERE application_id = ?').bind(applicationId),
+        env.DB.prepare('DELETE FROM artist_applications WHERE id = ?').bind(applicationId),
+        env.DB.prepare(
+          `UPDATE artist_application_quota
+              SET used_applications = MAX(0, used_applications - 1),
+                  reserved_bytes = MAX(0, reserved_bytes - ?),
+                  updated_at = ?
+            WHERE id = 1`,
+        ).bind(application.actual_bytes, nowIso()),
+      ]);
+      for (const work of works.results) await deleteImage(env, work.image_key);
+      return json({ ok: true });
+    }
+    const applicationAcceptMatch = path.match(/^\/api\/admin\/applications\/([^/]+)\/accept$/);
+    if (applicationAcceptMatch && method === 'POST') {
+      if (!isAdmin) return fail(403, 'not allowed for this account');
+      await ensureApplicationTables(env);
+      await ensureRoomSlugs(env.DB);
+      const applicationId = decodeURIComponent(applicationAcceptMatch[1]);
+      const application = await env.DB.prepare(
+        'SELECT artist_name, bio, email, exhibition_title, status, accepted_artist_id FROM artist_applications WHERE id = ?',
+      ).bind(applicationId).first<{
+        artist_name: string; bio: string; email: string; exhibition_title: string | null;
+        status: string; accepted_artist_id: string | null;
+      }>();
+      if (!application) return fail(404, 'application not found');
+      if (application.accepted_artist_id) {
+        return json({ ok: true, alreadyAccepted: true, artistId: application.accepted_artist_id });
+      }
+      // Claim acceptance atomically before creating anything, so a
+      // double click / concurrent accept cannot create two rooms.
+      let artistId = slugify(application.artist_name) || crypto.randomUUID();
+      if (RESERVED_ROOM_SLUGS.has(artistId)) artistId = `${artistId}-room`;
+      const claim = await env.DB.prepare(
+        `UPDATE artist_applications
+            SET status = 'accepted', accepted_artist_id = ?, updated_at = ?
+          WHERE id = ? AND accepted_artist_id IS NULL`,
+      ).bind(artistId, nowIso(), applicationId).run();
+      if (!d1Changes(claim)) {
+        const current = await env.DB.prepare(
+          'SELECT accepted_artist_id FROM artist_applications WHERE id = ?',
+        ).bind(applicationId).first<{ accepted_artist_id: string | null }>();
+        return json({ ok: true, alreadyAccepted: true, artistId: current?.accepted_artist_id ?? null });
+      }
+      try {
+        const order = await env.DB.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM artists').first<{ next: number }>();
+        let slug = await assignRoomSlug(env.DB, application.exhibition_title, application.artist_name, artistId);
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await env.DB.prepare(
+              `INSERT INTO artists (id, name, bio, color, wall, sort_order, created_at, exhibition_title, is_published, slug)
+               VALUES (?, ?, ?, '#2ee6c8', '#26262f', ?, ?, ?, 0, ?)`,
+            ).bind(
+              artistId, application.artist_name, application.bio.slice(0, 1000),
+              order?.next ?? 0, nowIso(), application.exhibition_title, slug,
+            ).run();
+            break;
+          } catch (error) {
+            if (!isUniqueConstraintError(error)) throw error;
+            const message = error instanceof Error ? error.message : '';
+            if (/artists\.id|PRIMARY KEY/i.test(message)) {
+              artistId = `${artistId}-${crypto.randomUUID().slice(0, 6)}`;
+              await env.DB.prepare('UPDATE artist_applications SET accepted_artist_id = ? WHERE id = ?')
+                .bind(artistId, applicationId).run();
+              slug = await assignRoomSlug(env.DB, application.exhibition_title, application.artist_name, artistId);
+            } else if (attempt < 5) {
+              slug = await assignRoomSlug(env.DB, application.exhibition_title, application.artist_name, artistId);
+            } else {
+              throw error;
+            }
+          }
+        }
+        const token = randomToken();
+        await env.DB.prepare(
+          'INSERT INTO invites (id, token_hash, email, role, artist_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ).bind(crypto.randomUUID(), await sha256Hex(token), application.email, 'artist', artistId, daysFromNow(INVITE_DAYS), nowIso()).run();
+        return json({
+          ok: true,
+          artistId,
+          slug,
+          inviteUrl: `${publicOrigin(request)}/panel?invite=${token}`,
+          expiresInDays: INVITE_DAYS,
+        }, 201);
+      } catch (error) {
+        await env.DB.prepare(
+          'UPDATE artist_applications SET status = ?, accepted_artist_id = NULL, updated_at = ? WHERE id = ?',
+        ).bind(application.status, nowIso(), applicationId).run().catch(() => undefined);
+        throw error;
+      }
     }
 
     // ---- admin: storage gauge + users & invites ------------------------

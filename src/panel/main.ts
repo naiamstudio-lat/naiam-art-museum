@@ -90,6 +90,56 @@ interface AdminUser extends UserInfo {
   created_at: string;
 }
 
+interface ArtistApplication {
+  id: string;
+  artist_name: string;
+  real_name: string | null;
+  email: string;
+  city: string;
+  country: string;
+  discipline: string;
+  bio: string;
+  instagram_url: string | null;
+  website_url: string | null;
+  portfolio_url: string | null;
+  exhibition_title: string | null;
+  artwork_count: number | null;
+  message: string;
+  locale: string;
+  status: 'new' | 'reviewed' | 'accepted' | 'rejected';
+  actual_bytes: number;
+  accepted_artist_id: string | null;
+  created_at: string;
+  work_count: number;
+}
+
+interface ApplicationsInfo {
+  settings: { open: boolean; maxApplications: number; budgetMb: number };
+  quota: {
+    usedApplications: number;
+    maxApplications: number;
+    remainingSlots: number;
+    reservedBytes: number;
+    budgetBytes: number;
+    allowanceBytes: number;
+    remainingBytes: number;
+    activeReservations: number;
+    activeReservationBytes: number;
+    maxFiles: number;
+    maxFileBytes: number;
+    maxTotalBytes: number;
+  };
+  applications: ArtistApplication[];
+}
+
+interface ApplicationWork {
+  id: string;
+  title: string;
+  technique: string;
+  year: string;
+  size_bytes: number;
+}
+
 interface StorageInfo {
   backend: 'kv' | 'r2' | 'none';
   imageCount: number;
@@ -114,6 +164,10 @@ let storage: StorageInfo | null = null;
 let storageError = '';
 let myLimits: LimitsInfo | null = null;
 let adminSettings: AdminSettings | null = null;
+let applicationsInfo: ApplicationsInfo | null = null;
+let applicationsError = '';
+let openApplicationId: string | null = null;
+let openApplicationWorks: ApplicationWork[] = [];
 let editingId: string | null = null;
 let statusMessage = '';
 let inviteLink = '';
@@ -537,7 +591,19 @@ async function refresh(): Promise<void> {
     const data = await apiJson<{ users: AdminUser[] }>('admin/users');
     adminUsers = data.users;
     adminSettings = await apiJson<AdminSettings>('admin/settings').catch(() => null);
+    await refreshApplications();
     await refreshStorage();
+  }
+}
+
+/** Artist applications are admin-only and must never block the panel. */
+async function refreshApplications(): Promise<void> {
+  try {
+    applicationsInfo = await apiJson<ApplicationsInfo>('admin/applications');
+    applicationsError = '';
+  } catch (error) {
+    applicationsInfo = null;
+    applicationsError = error instanceof Error ? error.message : 'Applications check failed.';
   }
 }
 
@@ -612,6 +678,7 @@ function render(): void {
       storage = null;
       myLimits = null;
       adminSettings = null;
+      applicationsInfo = null;
       editingId = null;
       render();
     });
@@ -630,7 +697,7 @@ function render(): void {
   if (!me && inviteToken) main.append(acceptInviteCard(inviteToken));
   else if (!me) main.append(loginCard());
   else {
-    if (me.role === 'admin') main.append(storageCard(), limitsCard(), artistsCard(), usersCard());
+    if (me.role === 'admin') main.append(applicationsCard(), storageCard(), limitsCard(), artistsCard(), usersCard());
     else main.append(myRoomCard());
     main.append(artworkFormCard(), artworksCard());
   }
@@ -842,6 +909,285 @@ function myRoomCard(): HTMLElement {
     render();
   });
   card.append(form);
+  return card;
+}
+
+
+function applicationsCard(): HTMLElement {
+  const es = language() === 'es';
+  const card = el('section', undefined, 'card applications-card');
+  const heading = el('div', undefined, 'storage-heading');
+  heading.append(el('h2', es ? 'Postulaciones de artistas (/artist)' : 'Artist applications (/artist)'));
+  const refreshButton = el('button', es ? 'Actualizar' : 'Refresh');
+  refreshButton.addEventListener('click', async () => {
+    refreshButton.disabled = true;
+    await refreshApplications();
+    render();
+  });
+  heading.append(refreshButton);
+  card.append(heading);
+  if (!applicationsInfo) {
+    card.append(el('p', applicationsError || (es ? 'Cargando postulaciones…' : 'Loading applications…'), 'muted'));
+    return card;
+  }
+  const { settings, quota, applications } = applicationsInfo;
+  const newCount = applications.filter((a) => a.status === 'new').length;
+  card.append(
+    el(
+      'p',
+      es
+        ? `Cupo: ${quota.usedApplications}/${quota.maxApplications} postulaciones · quedan ${quota.remainingSlots} lugares · ` +
+            `almacenamiento de postulaciones ${formatBytes(quota.reservedBytes)} reservados de ${formatBytes(quota.allowanceBytes)} ` +
+            `(presupuesto ${formatBytes(quota.budgetBytes)}, margen de seguridad incluido) · ` +
+            `${quota.activeReservations} reserva(s) en curso (${formatBytes(quota.activeReservationBytes)}) · ` +
+            `${newCount} nueva(s) sin revisar. Cada postulación: hasta ${quota.maxFiles} obras, ` +
+            `${formatBytes(quota.maxFileBytes)} por archivo, ${formatBytes(quota.maxTotalBytes)} en total. ` +
+            'El lugar y los bytes se reservan antes de subir: nadie carga archivos para después quedarse sin cupo.'
+        : `Quota: ${quota.usedApplications}/${quota.maxApplications} applications · ${quota.remainingSlots} spots left · ` +
+            `application storage ${formatBytes(quota.reservedBytes)} reserved of ${formatBytes(quota.allowanceBytes)} ` +
+            `(budget ${formatBytes(quota.budgetBytes)}, safety margin included) · ` +
+            `${quota.activeReservations} reservation(s) in flight (${formatBytes(quota.activeReservationBytes)}) · ` +
+            `${newCount} new. Each application: up to ${quota.maxFiles} works, ` +
+            `${formatBytes(quota.maxFileBytes)} per file, ${formatBytes(quota.maxTotalBytes)} total. ` +
+            'Slot and bytes are reserved before upload: nobody uploads files only to run out of quota.',
+      'small',
+    ),
+  );
+
+  // Quota settings: open/close, max applications, storage budget.
+  const settingsForm = el('form');
+  const openLabel = el('label', undefined, 'sold-field');
+  const openToggle = el('input', undefined, 'sold-toggle');
+  openToggle.type = 'checkbox';
+  openToggle.checked = settings.open;
+  openLabel.append(openToggle, el('span', es ? 'Postulaciones abiertas' : 'Applications open'));
+  const maxInput = textInput(String(settings.maxApplications));
+  maxInput.type = 'number';
+  maxInput.min = '1';
+  maxInput.max = '500';
+  const budgetInput = textInput(String(settings.budgetMb));
+  budgetInput.type = 'number';
+  budgetInput.min = '16';
+  budgetInput.max = '800';
+  const settingsGrid = el('div', undefined, 'grid');
+  settingsGrid.append(
+    field(es ? 'Máx. postulaciones' : 'Max applications', maxInput),
+    field(es ? 'Presupuesto de almacenamiento (MB)' : 'Storage budget (MB)', budgetInput),
+  );
+  const saveSettings = el('button', es ? 'Guardar cupo' : 'Save quota', 'primary');
+  saveSettings.type = 'submit';
+  settingsForm.append(openLabel, settingsGrid, saveSettings);
+  settingsForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    saveSettings.disabled = true;
+    try {
+      await apiJson('admin/applications/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          open: openToggle.checked,
+          maxApplications: Number(maxInput.value),
+          budgetMb: Number(budgetInput.value),
+        }),
+      });
+      statusMessage = es ? 'Cupo de postulaciones guardado.' : 'Application quota saved.';
+      await refreshApplications();
+    } catch (error) {
+      statusMessage = error instanceof Error ? error.message : 'Error';
+    }
+    render();
+  });
+  card.append(settingsForm);
+
+  if (applications.length === 0) {
+    card.append(el('p', es ? 'Todavía no hay postulaciones.' : 'No applications yet.', 'muted'));
+    return card;
+  }
+
+  const statusLabel = (status: ArtistApplication['status']): string =>
+    es
+      ? { new: 'Nueva', reviewed: 'Revisada', accepted: 'Aceptada', rejected: 'Rechazada' }[status]
+      : { new: 'New', reviewed: 'Reviewed', accepted: 'Accepted', rejected: 'Rejected' }[status];
+
+  for (const application of applications) {
+    const block = el('article', undefined, 'application');
+    const titleRow = el('div', undefined, 'row');
+    titleRow.append(
+      el('strong', application.artist_name),
+      el('span', statusLabel(application.status), `application-status ${application.status}`),
+      el(
+        'span',
+        `${application.city}, ${application.country} · ${application.discipline} · ${new Date(application.created_at).toLocaleDateString(locale())}`,
+        'muted small',
+      ),
+    );
+    block.append(titleRow);
+    const contact = el('p', undefined, 'small');
+    const mail = el('a', application.email);
+    mail.href = `mailto:${application.email}`;
+    contact.append(mail);
+    if (application.real_name) contact.append(document.createTextNode(` · ${application.real_name}`));
+    if (application.exhibition_title) {
+      contact.append(document.createTextNode(` · “${application.exhibition_title}”`));
+    }
+    if (application.artwork_count !== null) {
+      contact.append(document.createTextNode(es ? ` · ${application.artwork_count} obras listas` : ` · ${application.artwork_count} works ready`));
+    }
+    contact.append(document.createTextNode(
+      es
+        ? ` · ${application.work_count} obra(s) adjunta(s), ${formatBytes(application.actual_bytes)}`
+        : ` · ${application.work_count} attached work(s), ${formatBytes(application.actual_bytes)}`,
+    ));
+    block.append(contact);
+    block.append(el('p', application.bio, 'small'));
+    if (application.message) block.append(el('p', application.message, 'small muted'));
+    const links = el('div', undefined, 'row');
+    for (const [label, url] of [
+      ['Instagram', application.instagram_url],
+      [es ? 'Web' : 'Website', application.website_url],
+      ['Portfolio', application.portfolio_url],
+    ] as [string, string | null][]) {
+      if (!url) continue;
+      const link = el('a', label, 'button');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      links.append(link);
+    }
+    if (links.childElementCount) block.append(links);
+
+    if (openApplicationId === application.id && openApplicationWorks.length) {
+      const works = el('div', undefined, 'works');
+      for (const work of openApplicationWorks) {
+        const item = el('div', undefined, 'work');
+        const img = el('img');
+        img.src = api(`admin/applications/${encodeURIComponent(application.id)}/works/${encodeURIComponent(work.id)}/image`);
+        img.alt = work.title || application.artist_name;
+        img.loading = 'lazy';
+        const meta = el('div');
+        meta.append(
+          el('strong', work.title || (es ? 'Sin título' : 'Untitled')),
+          el('span', [work.technique, work.year, formatBytes(work.size_bytes)].filter(Boolean).join(' · ')),
+        );
+        item.append(img, meta);
+        works.append(item);
+      }
+      block.append(works);
+    }
+
+    const actions = el('div', undefined, 'row');
+    if (application.work_count > 0) {
+      const toggleWorks = el('button', openApplicationId === application.id
+        ? (es ? 'Ocultar obras' : 'Hide works')
+        : (es ? 'Ver obras' : 'View works'));
+      toggleWorks.addEventListener('click', async () => {
+        if (openApplicationId === application.id) {
+          openApplicationId = null;
+          openApplicationWorks = [];
+          render();
+          return;
+        }
+        toggleWorks.disabled = true;
+        try {
+          const detail = await apiJson<{ works: ApplicationWork[] }>(
+            `admin/applications/${encodeURIComponent(application.id)}`,
+          );
+          openApplicationId = application.id;
+          openApplicationWorks = detail.works;
+        } catch (error) {
+          statusMessage = error instanceof Error ? error.message : 'Error';
+        }
+        render();
+      });
+      actions.append(toggleWorks);
+    }
+    const statusSelect = el('select');
+    for (const status of ['new', 'reviewed', 'accepted', 'rejected'] as const) {
+      const option = el('option', statusLabel(status));
+      option.value = status;
+      option.selected = application.status === status;
+      statusSelect.append(option);
+    }
+    statusSelect.addEventListener('change', async () => {
+      statusSelect.disabled = true;
+      try {
+        await apiJson(`admin/applications/${encodeURIComponent(application.id)}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ status: statusSelect.value }),
+        });
+        statusMessage = es ? 'Estado actualizado.' : 'Status updated.';
+        await refreshApplications();
+      } catch (error) {
+        statusMessage = error instanceof Error ? error.message : 'Error';
+      }
+      render();
+    });
+    actions.append(statusSelect);
+    if (!application.accepted_artist_id) {
+      const accept = el('button', es ? 'Aceptar: crear sala oculta + invitación' : 'Accept: create hidden room + invite', 'primary');
+      accept.addEventListener('click', async () => {
+        if (!window.confirm(es
+          ? `¿Aceptar a ${application.artist_name}? Se crea su sala oculta y un link de invitación de un uso para compartirle. No se envía ningún email.`
+          : `Accept ${application.artist_name}? This creates their hidden room and a one-use invite link to share. No email is sent.`)) return;
+        accept.disabled = true;
+        try {
+          const result = await apiJson<{ inviteUrl?: string; alreadyAccepted?: boolean }>(
+            `admin/applications/${encodeURIComponent(application.id)}/accept`,
+            { method: 'POST' },
+          );
+          inviteLink = result.inviteUrl ?? '';
+          statusMessage = result.alreadyAccepted
+            ? (es ? 'Esta postulación ya estaba aceptada.' : 'This application was already accepted.')
+            : (es ? 'Sala oculta creada. Compartí el link de invitación con el artista.' : 'Hidden room created. Share the invite link with the artist.');
+          await refresh();
+        } catch (error) {
+          statusMessage = error instanceof Error ? error.message : 'Error';
+        }
+        render();
+      });
+      actions.append(accept);
+    } else {
+      actions.append(el('span', es ? `Sala: ${application.accepted_artist_id}` : `Room: ${application.accepted_artist_id}`, 'muted small'));
+    }
+    const remove = el('button', es ? 'Eliminar' : 'Delete', 'danger');
+    remove.addEventListener('click', async () => {
+      if (!window.confirm(es
+        ? `¿Eliminar la postulación de ${application.artist_name} y sus archivos? Se libera su lugar del cupo.`
+        : `Delete ${application.artist_name}'s application and files? Their quota spot is freed.`)) return;
+      remove.disabled = true;
+      try {
+        await apiJson(`admin/applications/${encodeURIComponent(application.id)}`, { method: 'DELETE' });
+        if (openApplicationId === application.id) {
+          openApplicationId = null;
+          openApplicationWorks = [];
+        }
+        statusMessage = es ? 'Postulación eliminada, cupo liberado.' : 'Application deleted, quota freed.';
+        await refreshApplications();
+        await refreshStorage();
+      } catch (error) {
+        statusMessage = error instanceof Error ? error.message : 'Error';
+      }
+      render();
+    });
+    actions.append(remove);
+    block.append(actions);
+    card.append(block);
+  }
+  if (inviteLink) {
+    const inviteRow = el('div', undefined, 'row');
+    const inviteInput = textInput(inviteLink);
+    inviteInput.readOnly = true;
+    inviteInput.addEventListener('click', () => inviteInput.select());
+    const copy = el('button', es ? 'Copiar invitación' : 'Copy invite');
+    copy.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(inviteLink).catch(() => undefined);
+      statusMessage = es ? 'Link de invitación copiado.' : 'Invite link copied.';
+      render();
+    });
+    inviteRow.append(inviteInput, copy);
+    card.append(inviteRow);
+  }
   return card;
 }
 
