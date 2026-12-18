@@ -46,6 +46,11 @@ export class LightPool {
     this.level = 0;
   }
 
+  /** Spotlight temperature for the current room theme. */
+  setColor(color: string): void {
+    for (const light of this.lights) light.color.set(color);
+  }
+
   /** Da chiamare a ogni frame con il tempo trascorso in secondi. */
   update(delta: number): void {
     if (this.level >= 1) return;

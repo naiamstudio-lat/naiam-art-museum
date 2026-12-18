@@ -1,5 +1,6 @@
 import { language, type Language } from '../i18n/language';
 import type { ArtistRoom } from '../data/artists';
+import { parseRoomTheme } from '../scene/roomTheme';
 
 /** Una tappa della visita guidata: un dettaglio del quadro su cui la camera si avvicina. */
 export interface TourStop {
@@ -129,6 +130,7 @@ function parseArtists(value: unknown): ArtistRoom[] {
       wall: isText(fields.wall) ? fields.wall : '#26262f',
       exhibitionTitle: isText(fields.exhibitionTitle) ? fields.exhibitionTitle : undefined,
       slug: isText(fields.slug) ? fields.slug : undefined,
+      theme: parseRoomTheme(fields.theme),
       photo: isText(fields.photo) && isSafeImageUrl(fields.photo)
         ? /^https:\/\//.test(fields.photo) || fields.photo.startsWith('/')
           ? fields.photo

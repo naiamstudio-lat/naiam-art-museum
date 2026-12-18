@@ -19,6 +19,7 @@ import { compareByYear, planRooms, roomTitle } from './rooms/plan';
 import { RoomManager, type RoomInfo } from './rooms/RoomManager';
 import { Museum } from './scene/Museum';
 import { createReflectionMap } from './scene/reflections';
+import { roomTheme } from './scene/roomTheme';
 import { GuidedTour } from './tour/GuidedTour';
 import { AimHint, type AimTarget } from './ui/AimHint';
 import { ArtworkCard } from './ui/ArtworkCard';
@@ -88,7 +89,8 @@ const maxAnisotropy = museum.renderer.capabilities.getMaxAnisotropy();
 const reflections = createReflectionMap(museum.renderer);
 
 // Luce diffusa per tutto il museo: calda dall'alto; dal basso il riflesso chiaro di pavimento e pareti.
-museum.scene.add(new THREE.HemisphereLight(0xfffaf2, 0xd9d3cb, settings.lights.ambientIntensity));
+const ambientLight = new THREE.HemisphereLight(0xfffaf2, 0xd9d3cb, settings.lights.ambientIntensity);
+museum.scene.add(ambientLight);
 
 // In alto a destra: la mappa della sala, che toccata si ingrandisce, e sotto il pulsante che riapre le istruzioni.
 const hud = document.createElement('div');
@@ -110,6 +112,13 @@ const rooms = new RoomManager({
   onRoomChange: (room, total) => {
     minimap.setRoom(minimapRoom(room, total));
     announceRoom(room, total);
+    // Ambient follows the room theme: brighter and neutral in the
+    // white museum, warm in the classic and botanical rooms.
+    const theme = roomTheme(room.artist.theme?.themeId);
+    if (theme) {
+      ambientLight.color.set(theme.light.ambient);
+      ambientLight.intensity = settings.lights.ambientIntensity * theme.light.ambientIntensity;
+    }
   },
 });
 

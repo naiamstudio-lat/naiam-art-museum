@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { artistRoomBio, artistRoomName, type ArtistRoom } from '../data/artists';
 import { createTextureCanvas } from '../utils/textureCanvas';
 import { WALL_AXES, type RoomBounds, type WallId } from '../scene/Room';
+import { frameMaterial as frameSpec, isLightWall, type RoomThemeSelection } from '../scene/roomTheme';
 
 /**
  * Central title panel of an artist room, like the title plaque in the
@@ -24,8 +25,18 @@ export interface TitlePanel {
   group: THREE.Group;
   collider: THREE.Box3;
   redraw: () => void;
+  /** Recolor frame and face for the room theme (contrast by wall luminance). */
+  setTheme: (selection: RoomThemeSelection) => void;
   dispose: () => void;
 }
+
+interface PanelPalette { bg: string; title: string; name: string; muted: string; signature: string }
+const DARK_PALETTE: PanelPalette = {
+  bg: '#0b0b14', title: '#f4f4f8', name: '#d8d8e6', muted: '#a7a7bd', signature: 'rgba(232, 232, 244, 0.92)',
+};
+const LIGHT_PALETTE: PanelPalette = {
+  bg: '#faf5ea', title: '#221d16', name: '#3d362b', muted: '#6f6455', signature: 'rgba(34, 29, 22, 0.92)',
+};
 
 const PANEL_WIDTH = 2.6;
 const PANEL_HEIGHT = 1.65;
@@ -82,9 +93,16 @@ export function createTitlePanel(
 
   let disposed = false;
   let photoImage: HTMLImageElement | null = null;
+  let palette: PanelPalette = artist.theme && isLightWall(artist.theme) ? LIGHT_PALETTE : DARK_PALETTE;
+  if (artist.theme) frameMaterial.color.set(frameSpec(artist.theme.frame).color);
   const redraw = () => {
-    drawPanel(ctx, artist, part, photoImage);
+    drawPanel(ctx, artist, part, photoImage, palette);
     texture.needsUpdate = true;
+  };
+  const setTheme = (selection: RoomThemeSelection) => {
+    palette = isLightWall(selection) ? LIGHT_PALETTE : DARK_PALETTE;
+    frameMaterial.color.set(frameSpec(selection.frame).color);
+    redraw();
   };
   redraw();
   // Artist profile photo loads async (same-origin API image); the sign
@@ -121,6 +139,7 @@ export function createTitlePanel(
     group,
     collider,
     redraw,
+    setTheme,
     dispose: () => {
       disposed = true;
       texture.dispose();
@@ -139,9 +158,10 @@ function drawPanel(
   artist: ArtistRoom,
   part: number | undefined,
   photo: HTMLImageElement | null,
+  palette: PanelPalette = DARK_PALETTE,
 ): void {
   const { width, height } = ctx.canvas;
-  ctx.fillStyle = '#0b0b14';
+  ctx.fillStyle = palette.bg;
   ctx.fillRect(0, 0, width, height);
 
   // Naiam mint-to-violet accent line inside the frame.
@@ -162,7 +182,7 @@ function drawPanel(
   if (exhibition) {
     // Exhibition title is the protagonist, centered in the upper area;
     // the artist block sits below it.
-    ctx.fillStyle = '#f4f4f8';
+    ctx.fillStyle = palette.title;
     const titleLines = wrapText(ctx, exhibition, width - 260, (size) => `italic 600 ${size}px "Cormorant Garamond", Georgia, serif`, 150, 64);
     const titleBlockHeight = titleLines.lines.length * titleLines.lineHeight;
     const artistBlockHeight = photo ? 250 : 110;
@@ -174,10 +194,10 @@ function drawPanel(
     }
     const artistTop = y - titleLines.lineHeight + titleLines.size * 0.28 + 56;
     if (photo) {
-      drawArtistBlockWithPhoto(ctx, artistName, photo, artistTop, 76, 236);
+      drawArtistBlockWithPhoto(ctx, artistName, photo, artistTop, 76, 236, palette);
     } else {
       // No photo: one centered line, exactly as before.
-      ctx.fillStyle = '#d8d8e6';
+      ctx.fillStyle = palette.name;
       const lines = wrapText(ctx, artistName, width - 300, (size) => `600 ${size}px "Source Sans 3", system-ui, sans-serif`, 58, 40, 2);
       let subY = artistTop + lines.size * 0.82;
       for (const line of lines.lines) {
@@ -192,11 +212,11 @@ function drawPanel(
     const blockHeight = 340;
     const bioHeight = bio ? 118 : 0;
     const top = (contentBottom - blockHeight - bioHeight) / 2;
-    drawArtistBlockWithPhoto(ctx, artistName, photo, top, 108, 330);
-    if (bio) drawBio(ctx, bio, top + blockHeight + 44, 2);
+    drawArtistBlockWithPhoto(ctx, artistName, photo, top, 108, 330, palette);
+    if (bio) drawBio(ctx, bio, top + blockHeight + 44, 2, palette);
   } else {
     // No exhibition title, no photo: name protagonist on one line + bio.
-    ctx.fillStyle = '#f4f4f8';
+    ctx.fillStyle = palette.title;
     const titleLines = wrapText(ctx, artistName, width - 260, (size) => `italic 600 ${size}px "Cormorant Garamond", Georgia, serif`, 150, 64);
     let y = contentBottom / 2 - ((titleLines.lines.length - 1) * titleLines.lineHeight) / 2 + titleLines.size * 0.35;
     for (const line of titleLines.lines) {
@@ -204,15 +224,15 @@ function drawPanel(
       y += titleLines.lineHeight;
     }
     const bio = artistRoomBio(artist).trim();
-    if (bio) drawBio(ctx, bio, y + 16, 3);
+    if (bio) drawBio(ctx, bio, y + 16, 3, palette);
   }
 
-  drawFooter(ctx);
+  drawFooter(ctx, palette);
 }
 
-function drawBio(ctx: CanvasRenderingContext2D, bio: string, top: number, maxLines: number): void {
+function drawBio(ctx: CanvasRenderingContext2D, bio: string, top: number, maxLines: number, palette: PanelPalette = DARK_PALETTE): void {
   const { width } = ctx.canvas;
-  ctx.fillStyle = '#a7a7bd';
+  ctx.fillStyle = palette.muted;
   ctx.textAlign = 'center';
   const lines = wrapText(ctx, bio, width - 340, (size) => `400 ${size}px "Source Sans 3", system-ui, sans-serif`, 42, 34, maxLines);
   let y = top + lines.size * 0.82;
@@ -235,6 +255,7 @@ function drawArtistBlockWithPhoto(
   top: number,
   startSize: number,
   photoDiameter: number,
+  palette: PanelPalette = DARK_PALETTE,
 ): void {
   const { width } = ctx.canvas;
   const [firstLine, secondLine] = splitArtistName(artistName);
@@ -256,7 +277,7 @@ function drawArtistBlockWithPhoto(
   const blockHeight = Math.max(photoDiameter, nameBlockHeight);
   const blockLeft = (width - (nameWidth + gap + photoDiameter)) / 2;
 
-  ctx.fillStyle = '#e8e8f4';
+  ctx.fillStyle = palette.title;
   ctx.textAlign = 'left';
   let baseline = top + (blockHeight - nameBlockHeight) / 2 + size * 0.82;
   for (const line of nameLines) {
@@ -308,7 +329,7 @@ function drawCircularPhoto(
  * "by" and the Naiam Studio logo. Deliberately modest so the
  * artist/exhibition keeps the focus of the panel.
  */
-function drawFooter(ctx: CanvasRenderingContext2D): void {
+function drawFooter(ctx: CanvasRenderingContext2D, palette: PanelPalette = DARK_PALETTE): void {
   const { width, height } = ctx.canvas;
   const footerTop = height - FOOTER_HEIGHT;
 
@@ -342,12 +363,12 @@ function drawFooter(ctx: CanvasRenderingContext2D): void {
   const baseline = footerTop + 100;
 
   ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(232, 232, 244, 0.92)';
+  ctx.fillStyle = palette.signature;
   ctx.font = signatureFont;
   ctx.fillText(signature, x, baseline);
   x += signatureWidth + gap;
 
-  ctx.fillStyle = 'rgba(167, 167, 189, 0.9)';
+  ctx.fillStyle = palette.muted;
   ctx.font = byFont;
   ctx.fillText('by', x, baseline - 6);
   x += byWidth + gap;

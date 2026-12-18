@@ -11,6 +11,7 @@ import type { LayoutOptions } from './layout';
 import { LightPool } from './LightPool';
 import { roomTitle, type RoomPlan } from './plan';
 import { createTitlePanel, type TitlePanel } from './titlePanel';
+import { roomTheme, type RoomThemeSelection } from '../scene/roomTheme';
 
 /** Una sala del percorso, costruita o no, al suo posto nella pianta. Il titolo, nella lingua scelta, si ricava con roomTitle. */
 export interface RoomInfo extends Pick<RoomPlan, 'artist' | 'part'>, PlacedRoom {
@@ -109,6 +110,22 @@ export class RoomManager {
   /** Il gruppo della sala costruita, con le sue pareti, se c'è. */
   roomOf(index: number): Room | null {
     return this.slots[index]?.room ?? null;
+  }
+
+  /**
+   * Apply a room aesthetics selection live (studio preview or a just
+   * saved theme): built rooms recolor in place, the title panel
+   * follows, and the artist record keeps it for later rebuilds.
+   */
+  applyTheme(artistId: string, selection: RoomThemeSelection): void {
+    for (const slot of this.slots) {
+      if (slot.info.artist.id !== artistId) continue;
+      slot.info.artist.theme = selection;
+      slot.room?.setTheme(selection);
+      slot.panel?.setTheme(selection);
+      const theme = roomTheme(selection.themeId);
+      if (theme) this.lights.setColor(theme.light.spot);
+    }
   }
 
   /** Smonta le sale di prima e calcola posizione e misure delle nuove, senza costruire nulla. */
@@ -278,6 +295,7 @@ export class RoomManager {
       artWalls: info.layout.artWalls,
       signs: this.signsOf(info),
       wallColor: info.artist.wall,
+      theme: info.artist.theme,
       barriers: this.options.barriers,
       maxAnisotropy: this.options.hang.maxAnisotropy,
       reflections: this.options.hang.reflections,

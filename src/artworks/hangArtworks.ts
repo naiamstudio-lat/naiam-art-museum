@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { PlacedArtwork } from '../rooms/layout';
 import type { Room } from '../scene/Room';
 import type { Artwork } from './artworksData';
-import { createArtwork, markShared } from './createArtwork';
+import { createArtwork } from './createArtwork';
 import { fetchImage } from './imageCache';
 import { createPlaceholderTexture } from './placeholder';
 
@@ -13,19 +13,15 @@ export interface HangOptions {
   spotStrength: number;
 }
 
-const FRAME_COLOR = 0xc29a4c;
-/** Lo stesso oro per tutte le cornici. */
-let frameMaterial: THREE.Material | null = null;
 
 /**
  * Appende le opere di una sala ai posti calcolati da layoutRoom. Le tele restano scure finché non
  * arrivano le immagini, che si scaricano a parte con loadArtworkTexture.
  */
 export function hangArtworks(placed: readonly PlacedArtwork[], room: Room, options: HangOptions): THREE.Group {
-  frameMaterial ??= markShared(
-    new THREE.MeshStandardMaterial({ color: FRAME_COLOR, metalness: 1, roughness: 0.32, envMap: options.reflections, vertexColors: true }),
-  );
-  const context = { frameMaterial, maxAnisotropy: options.maxAnisotropy, ceilingHeight: room.height, spotStrength: options.spotStrength };
+  // Frames take the room's own material, so the artist theme recolors
+  // every frame in the room live (see Room.setTheme).
+  const context = { frameMaterial: room.frameMaterial, maxAnisotropy: options.maxAnisotropy, ceilingHeight: room.height, spotStrength: options.spotStrength };
   const group = new THREE.Group();
   group.name = 'artworks';
   for (const { artwork, wall, position, centerHeight } of placed) {

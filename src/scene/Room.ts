@@ -4,6 +4,15 @@ import { createBarriers, type BarrierConfig, type Barriers, type FloorPoint } fr
 import { createMoldingGeometry, type ProfilePoint } from './molding';
 import { createParquetTexture, PARQUET_TILE_SIZE } from './parquet';
 import { createTextureCanvas } from '../utils/textureCanvas';
+import {
+  ceilingMaterial,
+  DEFAULT_ROOM_THEME,
+  floorMaterial,
+  frameMaterial as frameSpec,
+  isLightWall,
+  wallMaterial as wallSpec,
+  type RoomThemeSelection,
+} from './roomTheme';
 
 export interface RoomConfig {
   height: number;
@@ -33,6 +42,8 @@ export interface RoomOptions {
   signs: Partial<Record<WallId, string>>;
   /** Colore delle pareti, quello della corrente della sala. */
   wallColor: string;
+  /** Artist-chosen room aesthetics (frames, walls, ceiling, floor). */
+  theme?: RoomThemeSelection;
   barriers: BarrierConfig;
   maxAnisotropy: number;
   /** Riflessi per i materiali metallici. */
@@ -70,6 +81,10 @@ export interface Room {
   setBarriers(present: boolean): void;
   /** Rifà i cartelli sopra le porte, per esempio in un'altra lingua. */
   setSigns(signs: RoomOptions['signs']): void;
+  /** Apply a room aesthetics selection to walls, ceiling, floor and frames, live. */
+  setTheme(selection: RoomThemeSelection): void;
+  /** The frame material artworks in this room hang with; setTheme recolors it. */
+  readonly frameMaterial: THREE.MeshStandardMaterial;
   /** Libera la memoria della scheda grafica quando la sala viene smontata. */
   dispose(): void;
 }
@@ -147,13 +162,18 @@ const LAYLIGHT_FRAME: ProfilePoint[] = [
 const UP = new THREE.Vector3(0, 1, 0);
 /** Il pezzo di parete che chiude una porta è un piano di misura 1, scalato. */
 const unitPlane = new THREE.PlaneGeometry(1, 1);
-let materials: ReturnType<typeof createMaterials> | null = null;
-/** I materiali dei pezzi che sporgono dalle pareti e dal soffitto, da disegnare per primi. */
-const IN_FRONT = new Set<THREE.Material>();
-/** Un materiale per colore di parete: lo stesso shader per tutti, cambia solo il colore. */
-const wallMaterials = new Map<string, THREE.MeshStandardMaterial>();
 
-function createMaterials(maxAnisotropy: number) {
+let sharedTextures: { parquet: THREE.CanvasTexture; laylight: THREE.CanvasTexture } | null = null;
+
+/**
+ * Materials are per room (the artist theme recolors them live) but the
+ * two canvas textures are shared by every room.
+ */
+function createMaterials(maxAnisotropy: number, reflections: THREE.Texture) {
+  sharedTextures ??= {
+    parquet: createParquetTexture(maxAnisotropy),
+    laylight: createLaylightTexture(maxAnisotropy),
+  };
   const created = {
     ceiling: new THREE.MeshStandardMaterial({ color: CEILING_COLOR, roughness: 1 }),
     trim: new THREE.MeshStandardMaterial({ color: TRIM_COLOR, roughness: 0.85, vertexColors: true }),
@@ -162,11 +182,18 @@ function createMaterials(maxAnisotropy: number) {
     fixture: new THREE.MeshStandardMaterial({ color: FIXTURE_COLOR, roughness: 0.5, metalness: 0.3 }),
     // Lucidato a cera: i faretti ci si riflettono appena. Niente riflessi dell'ambiente, che sui telefoni costano
     // troppo su una superficie grande come il pavimento.
-    floor: new THREE.MeshStandardMaterial({ map: createParquetTexture(maxAnisotropy), roughness: 0.5 }),
+    floor: new THREE.MeshStandardMaterial({ map: sharedTextures.parquet, roughness: 0.5 }),
     // I vetri smerigliati del lucernario: non ricevono luce, sono loro a sembrare accesi.
-    glass: new THREE.MeshBasicMaterial({ map: createLaylightTexture(maxAnisotropy) }),
+    glass: new THREE.MeshBasicMaterial({ map: sharedTextures.laylight }),
+    frame: Object.assign(
+      new THREE.MeshStandardMaterial({
+        color: 0xc29a4c, metalness: 1, roughness: 0.32, envMap: reflections, vertexColors: true,
+      }),
+      // Shared by every artwork frame in the room: disposeArtwork must
+      // not free it; Room.dispose does.
+      { userData: { shared: true } },
+    ),
   };
-  for (const material of [created.trim, created.baseboard, created.fixture]) IN_FRONT.add(material);
   return created;
 }
 
@@ -182,8 +209,7 @@ export function createRoom(options: RoomOptions): Room {
   const depth = bounds.south - bounds.north;
   const centerX = (bounds.west + bounds.east) / 2;
   const centerZ = (bounds.south + bounds.north) / 2;
-  materials ??= createMaterials(maxAnisotropy);
-  const shared = materials;
+  const shared = createMaterials(maxAnisotropy, options.reflections);
   const wall = wallMaterial(options.wallColor, height);
   const walls = Object.fromEntries(WALL_IDS.map((id) => [id, wallOf(id, bounds)])) as Record<WallId, Wall>;
   const frames = Object.fromEntries(WALL_IDS.map((id) => [id, wallFrame(walls[id])])) as Record<WallId, THREE.Matrix4>;
@@ -305,7 +331,7 @@ export function createRoom(options: RoomOptions): Room {
 
   for (const mesh of parts.build()) {
     if (mesh.material === wall) mesh.renderOrder = DRAW_ORDER.walls;
-    else if (IN_FRONT.has(mesh.material as THREE.Material)) mesh.renderOrder = DRAW_ORDER.inFront;
+    else if ([shared.trim, shared.baseboard, shared.fixture].includes(mesh.material as never)) mesh.renderOrder = DRAW_ORDER.inFront;
     disposables.push(mesh.geometry);
     group.add(mesh);
   }
@@ -313,7 +339,10 @@ export function createRoom(options: RoomOptions): Room {
   // Cartelli sopra le porte, sulla faccia interna. Cambiando lingua si rifanno.
   const signY = door.height + ARCHITRAVE_WIDTH + 0.1 + SIGN_HEIGHT / 2;
   let signs: THREE.Mesh[] = [];
+  let signTexts: RoomOptions['signs'] = options.signs;
+  let currentTheme: RoomThemeSelection = options.theme ?? { ...DEFAULT_ROOM_THEME };
   const setSigns = (texts: RoomOptions['signs']): void => {
+    signTexts = texts;
     for (const sign of signs) {
       group.remove(sign);
       const material = sign.material as THREE.MeshStandardMaterial;
@@ -325,7 +354,7 @@ export function createRoom(options: RoomOptions): Room {
     for (const id of options.doors) {
       const text = texts[id];
       if (!text) continue;
-      const sign = createSign(text, maxAnisotropy);
+      const sign = createSign(text, maxAnisotropy, isLightWall(currentTheme));
       sign.renderOrder = DRAW_ORDER.inFront;
       placeOnWall(sign, frames[id], 0, signY, 0.01);
       group.add(sign);
@@ -352,12 +381,45 @@ export function createRoom(options: RoomOptions): Room {
     colliders.push(...barriers.colliders);
   };
 
+  const setTheme = (selection: RoomThemeSelection): void => {
+    currentTheme = selection;
+    const wallMat = wallSpec(selection.wall);
+    const ceilingMat = ceilingMaterial(selection.ceiling);
+    const floorMat = floorMaterial(selection.floor);
+    const frameMat = frameSpec(selection.frame);
+    wall.color.set(wallMat.color);
+    wall.roughness = wallMat.roughness;
+    shared.ceiling.color.set(ceilingMat.color);
+    // Trim and baseboard follow the wall luminance so moldings never
+    // glare on a dark room or vanish on a light one.
+    const light = isLightWall(selection);
+    shared.trim.color.set(light ? '#e6ddcb' : ceilingMat.color).lerp(new THREE.Color(wallMat.color), 0.35);
+    shared.baseboard.color.set(light ? '#cbbfa5' : '#2e2a26');
+    shared.threshold.color.set(light ? '#d8d2c8' : '#4a443c');
+    shared.floor.color.set(floorMat.color);
+    shared.floor.roughness = floorMat.roughness;
+    shared.floor.metalness = floorMat.metalness;
+    const wantMap = floorMat.textured ? sharedTextures!.parquet : null;
+    if (shared.floor.map !== wantMap) {
+      shared.floor.map = wantMap;
+      shared.floor.needsUpdate = true;
+    }
+    shared.glass.color.set(light ? '#ffffff' : '#d9d2c2');
+    shared.frame.color.set(frameMat.color);
+    shared.frame.metalness = frameMat.metalness;
+    shared.frame.roughness = frameMat.roughness;
+    setSigns(signTexts);
+  };
+  setTheme(currentTheme);
+
   return {
     group,
     colliders,
     walls,
     height,
     bounds,
+    setTheme,
+    frameMaterial: shared.frame,
     setDoorClosed: (id, closed) => {
       const closure = closures[id];
       if (closure) closure.visible = closed;
@@ -368,6 +430,8 @@ export function createRoom(options: RoomOptions): Room {
       setBarriers(false);
       setSigns({});
       for (const item of disposables) item.dispose();
+      wall.dispose();
+      for (const material of Object.values(shared)) material.dispose();
     },
   };
 }
@@ -496,8 +560,6 @@ function quarterCircle(centerOffset: number, centerHeight: number, radius: numbe
  * l'ombra tocca solo la luce d'ambiente, non quella dei faretti. Costa due righe nello shader.
  */
 function wallMaterial(color: string, height: number): THREE.MeshStandardMaterial {
-  const cached = wallMaterials.get(color);
-  if (cached) return cached;
   const material = new THREE.MeshStandardMaterial({ color, roughness: 0.92 });
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -511,7 +573,6 @@ function wallMaterial(color: string, height: number): THREE.MeshStandardMaterial
     );
   };
   material.customProgramCacheKey = () => `wall-shade-${height}`;
-  wallMaterials.set(color, material);
   return material;
 }
 
@@ -537,12 +598,12 @@ function createLaylightTexture(maxAnisotropy: number): THREE.CanvasTexture {
 }
 
 /** Cartello scuro con il testo chiaro, che si rimpicciolisce se il testo è lungo. */
-function createSign(text: string, maxAnisotropy: number): THREE.Mesh {
+function createSign(text: string, maxAnisotropy: number, lightWall = false): THREE.Mesh {
   const ctx = createTextureCanvas(1024, Math.round((1024 * SIGN_HEIGHT) / SIGN_WIDTH));
   const { canvas } = ctx;
-  ctx.fillStyle = SIGN_BACKGROUND;
+  ctx.fillStyle = lightWall ? '#f4efe6' : SIGN_BACKGROUND;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = SIGN_TEXT;
+  ctx.fillStyle = lightWall ? '#2b2724' : SIGN_TEXT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   let size = 72;

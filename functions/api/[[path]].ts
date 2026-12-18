@@ -745,6 +745,140 @@ function artworkToCatalog(row: ArtworkRow): Record<string, unknown> {
   };
 }
 
+// ---------------------------------------------------------- room themes
+//
+// Artist-chosen room aesthetics (frames, walls, ceiling, floor) from
+// a closed catalog — never free colors. A curated theme applies
+// instantly for the owning artist; a custom material mix is saved as
+// a draft and only publishes after platform approval (room-edit
+// request). Visitors read the published selection from the catalog.
+// The catalog and legibility rules mirror src/scene/roomTheme.ts and
+// are enforced here, server-side, whatever the front-end sends.
+
+interface RoomThemeSelection {
+  themeId: string | null;
+  frame: string;
+  wall: string;
+  ceiling: string;
+  floor: string;
+}
+const THEME_FRAMES: Record<string, number> = {
+  gold: 0.34, brass: 0.22, black: 0.008, wood: 0.07, aluminum: 0.36,
+};
+const THEME_WALLS: Record<string, number> = {
+  graphite: 0.018, ivory: 0.82, cement: 0.2, botanical: 0.028, 'night-blue': 0.023,
+};
+const THEME_CEILINGS: Record<string, number> = {
+  dark: 0.012, 'warm-white': 0.88, concrete: 0.15, 'botanical-dark': 0.016, night: 0.012,
+};
+const THEME_FLOORS = new Set(['dark-wood', 'light-oak', 'polished-gray', 'walnut', 'stone']);
+const CURATED_THEMES: Record<string, Omit<RoomThemeSelection, 'themeId'>> = {
+  'classic-dark': { frame: 'gold', wall: 'graphite', ceiling: 'dark', floor: 'dark-wood' },
+  'white-museum': { frame: 'black', wall: 'ivory', ceiling: 'warm-white', floor: 'light-oak' },
+  concrete: { frame: 'aluminum', wall: 'cement', ceiling: 'concrete', floor: 'polished-gray' },
+  botanical: { frame: 'brass', wall: 'botanical', ceiling: 'botanical-dark', floor: 'walnut' },
+};
+const DEFAULT_THEME: RoomThemeSelection = { themeId: 'classic-dark', ...CURATED_THEMES['classic-dark'] };
+
+interface RoomThemeRow {
+  artist_id: string;
+  theme_id: string | null;
+  frame_id: string;
+  wall_id: string;
+  ceiling_id: string;
+  floor_id: string;
+  draft_json: string | null;
+}
+
+async function ensureRoomThemes(env: Env): Promise<void> {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS room_themes (
+    artist_id TEXT PRIMARY KEY,
+    theme_id TEXT,
+    frame_id TEXT NOT NULL DEFAULT 'gold',
+    wall_id TEXT NOT NULL DEFAULT 'graphite',
+    ceiling_id TEXT NOT NULL DEFAULT 'dark',
+    floor_id TEXT NOT NULL DEFAULT 'dark-wood',
+    draft_json TEXT,
+    updated_at TEXT NOT NULL DEFAULT ''
+  )`).run();
+}
+
+function themeFromRow(row: RoomThemeRow | undefined): RoomThemeSelection {
+  if (!row) return { ...DEFAULT_THEME };
+  const selection: RoomThemeSelection = {
+    themeId: row.theme_id && CURATED_THEMES[row.theme_id] ? row.theme_id : null,
+    frame: THEME_FRAMES[row.frame_id] !== undefined ? row.frame_id : DEFAULT_THEME.frame,
+    wall: THEME_WALLS[row.wall_id] !== undefined ? row.wall_id : DEFAULT_THEME.wall,
+    ceiling: THEME_CEILINGS[row.ceiling_id] !== undefined ? row.ceiling_id : DEFAULT_THEME.ceiling,
+    floor: THEME_FLOORS.has(row.floor_id) ? row.floor_id : DEFAULT_THEME.floor,
+  };
+  return selection;
+}
+
+function parseThemeDraft(row: RoomThemeRow | undefined): Omit<RoomThemeSelection, 'themeId'> | null {
+  if (!row?.draft_json) return null;
+  try {
+    const parsed = JSON.parse(row.draft_json) as Record<string, unknown>;
+    const draft = {
+      frame: String(parsed.frame ?? ''),
+      wall: String(parsed.wall ?? ''),
+      ceiling: String(parsed.ceiling ?? ''),
+      floor: String(parsed.floor ?? ''),
+    };
+    return themeProblem(draft) ? null : draft;
+  } catch {
+    return null;
+  }
+}
+
+/** Legibility rules; returns the blocking reason or null when allowed. */
+function themeProblem(selection: Omit<RoomThemeSelection, 'themeId'>): string | null {
+  const frame = THEME_FRAMES[selection.frame];
+  const wall = THEME_WALLS[selection.wall];
+  const ceiling = THEME_CEILINGS[selection.ceiling];
+  if (frame === undefined || wall === undefined || ceiling === undefined || !THEME_FLOORS.has(selection.floor)) {
+    return 'material outside the catalog';
+  }
+  if (Math.abs(frame - wall) < 0.1) {
+    return 'frame and wall end up the same tone; pick a frame with more contrast';
+  }
+  if (selection.floor === 'polished-gray' && selection.wall === 'ivory') {
+    return 'a polished floor with ivory walls washes out the artworks';
+  }
+  if ((wall < 0.1 && ceiling > 0.25) || (wall > 0.5 && ceiling < 0.35)) {
+    return 'the ceiling must follow the wall tone';
+  }
+  return null;
+}
+
+async function roomThemeRow(env: Env, artistId: string): Promise<RoomThemeRow | undefined> {
+  await ensureRoomThemes(env);
+  return (await env.DB.prepare('SELECT * FROM room_themes WHERE artist_id = ?')
+    .bind(artistId).first<RoomThemeRow>()) ?? undefined;
+}
+
+async function upsertRoomTheme(
+  env: Env,
+  artistId: string,
+  selection: RoomThemeSelection,
+  draft: Omit<RoomThemeSelection, 'themeId'> | null,
+): Promise<void> {
+  await ensureRoomThemes(env);
+  await env.DB.prepare(
+    `INSERT INTO room_themes (artist_id, theme_id, frame_id, wall_id, ceiling_id, floor_id, draft_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(artist_id) DO UPDATE SET theme_id = excluded.theme_id,
+       frame_id = excluded.frame_id, wall_id = excluded.wall_id,
+       ceiling_id = excluded.ceiling_id, floor_id = excluded.floor_id,
+       draft_json = excluded.draft_json, updated_at = excluded.updated_at`,
+  ).bind(
+    artistId, selection.themeId, selection.frame, selection.wall,
+    selection.ceiling, selection.floor,
+    draft ? JSON.stringify(draft) : null, nowIso(),
+  ).run();
+}
+
+
 async function catalog(
   env: Env,
   viewer: User | null,
@@ -754,6 +888,9 @@ async function catalog(
   // its stable slug before reading the catalog (idempotent migration).
   await ensureRoomSlugs(env.DB);
   await ensureOgColumn(env.DB);
+  await ensureRoomThemes(env);
+  const themeRows = await env.DB.prepare('SELECT * FROM room_themes').all<RoomThemeRow>();
+  const themeByArtist = new Map(themeRows.results.map((row) => [row.artist_id, themeFromRow(row)]));
   const artists = await env.DB.prepare(
     'SELECT id, name, bio, color, wall, sort_order, max_artworks, max_upload_mb, exhibition_title, is_published, photo_key, slug, og_hash FROM artists ORDER BY sort_order, name',
   ).all<ArtistRow>();
@@ -833,6 +970,9 @@ async function catalog(
         // never exposed to visitors (panel scope includes it for the
         // owner/admin so they can share once published).
         slug: a.slug ?? undefined,
+        // Published room aesthetics; visitors always see the approved
+        // selection (drafts and pending mixes never reach the catalog).
+        theme: themeByArtist.get(a.id) ?? { ...DEFAULT_THEME },
         ...(ogState.get(a.id) ?? {}),
       })),
       artworks: artworks.results.filter((w) => visibleIds.has(w.artist_id)).map(artworkToCatalog),
@@ -957,6 +1097,10 @@ const STUDIO_MAX_PENDING_BYTES = 24 * 1024 * 1024;
 const STUDIO_PAYLOAD_KEYS = new Set([
   'title', 'technique', 'year', 'desc', 'price', 'img', 'photo', 'bio', 'artist',
   'nftIntent', 'width', 'height',
+  // Custom room-theme mix under review, with the published selection
+  // it would replace (before/after for the platform).
+  'themeFrame', 'themeWall', 'themeCeiling', 'themeFloor',
+  'themeBeforeFrame', 'themeBeforeWall', 'themeBeforeCeiling', 'themeBeforeFloor',
 ]);
 
 function studioString(value: unknown, max: number, field: string, line = true): string {
@@ -1326,6 +1470,7 @@ async function studioState(env: Env, user: User): Promise<Record<string, unknown
       payload,
     };
   });
+  const themeRow = await roomThemeRow(env, load.targetArtistId);
   return {
     role: user.role === 'admin' ? 'platform' : 'artist',
     room: {
@@ -1335,6 +1480,8 @@ async function studioState(env: Env, user: User): Promise<Record<string, unknown
       bio: load.room.bio,
       photo: load.room.photo_key ? `/api/images/${load.room.photo_key}` : '',
       slug: load.room.slug ?? '',
+      theme: themeFromRow(themeRow),
+      themeDraft: parseThemeDraft(themeRow),
     },
     artworks,
     requests,
@@ -1660,6 +1807,15 @@ async function validateApproval(env: Env, row: StudioRequestRow): Promise<void> 
     if (!payload?.title) studioFail(409, 'room-edit request has no title to approve');
     const img = storedRequestImage(row, payload);
     if (img.imageUrl && !img.imageKey) studioFail(409, 'room photo must be an uploaded image');
+    if (payload.themeFrame) {
+      const problem = themeProblem({
+        frame: payload.themeFrame,
+        wall: payload.themeWall ?? '',
+        ceiling: payload.themeCeiling ?? '',
+        floor: payload.themeFloor ?? '',
+      });
+      if (problem) studioFail(409, `room theme cannot be approved: ${problem}`);
+    }
     return;
   }
   if (!row.artwork_id) studioFail(409, 'request has no artwork');
@@ -1725,6 +1881,17 @@ async function applyDecision(env: Env, row: StudioRequestRow, decision: StudioRe
     ).run();
     if (img.imageKey && current?.photo_key && current.photo_key !== img.imageKey) {
       await deleteImage(env, current.photo_key);
+    }
+    if (payload?.themeFrame) {
+      // Approved custom mix becomes the published room aesthetics and
+      // the draft is consumed.
+      await upsertRoomTheme(env, row.artist_id, {
+        themeId: null,
+        frame: payload.themeFrame,
+        wall: payload.themeWall ?? DEFAULT_THEME.wall,
+        ceiling: payload.themeCeiling ?? DEFAULT_THEME.ceiling,
+        floor: payload.themeFloor ?? DEFAULT_THEME.floor,
+      }, null);
     }
     return;
   }
@@ -2058,6 +2225,91 @@ async function studioSync(request: Request, env: Env, user: User): Promise<Respo
       .flatMap((img) => (img.pending ? [img.pending] : []));
     for (const image of pending) await storeImage(env, image.key, image.bytes, image.contentType);
     for (const step of steps) await step();
+    return json({ ok: true, ...(await studioState(env, user)) });
+  } catch (error) {
+    if (error instanceof StudioHttpError) return fail(error.status, error.message);
+    throw error;
+  }
+}
+
+
+/**
+ * POST /api/studio/theme — room aesthetics for the owning artist.
+ * mode 'theme': a curated theme, applied instantly and persisted.
+ * mode 'draft': save a custom mix as draft (visitors unaffected).
+ * mode 'submit': save the draft and send it for platform review as a
+ * room-edit request carrying before/after selections.
+ * Platform and visitors cannot change a room's aesthetics here.
+ */
+async function studioTheme(request: Request, env: Env, user: User): Promise<Response> {
+  try {
+    if (user.role !== 'artist' || !user.artist_id) {
+      studioFail(403, 'only the owning artist can change the room aesthetics');
+    }
+    const artistId = user.artist_id as string;
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body) studioFail(400, 'theme body is required');
+    const mode = body.mode;
+    if (mode !== 'theme' && mode !== 'draft' && mode !== 'submit') {
+      studioFail(400, 'mode must be theme, draft or submit');
+    }
+    await ensureStudioTables(env);
+    const room = await env.DB.prepare(
+      'SELECT id, name, exhibition_title FROM artists WHERE id = ?',
+    ).bind(artistId).first<{ id: string; name: string; exhibition_title: string | null }>();
+    if (!room) studioFail(404, 'artist room not found');
+    const currentRow = await roomThemeRow(env, artistId);
+    const current = themeFromRow(currentRow);
+
+    if (mode === 'theme') {
+      const themeId = typeof body.themeId === 'string' ? body.themeId : '';
+      const curated = CURATED_THEMES[themeId];
+      if (!curated) studioFail(400, 'unknown curated theme');
+      // A curated theme supersedes any pending custom mix.
+      await env.DB.prepare(
+        `DELETE FROM studio_requests WHERE artist_id = ? AND type = 'room-edit'
+           AND status = 'review' AND payload_json LIKE '%"themeFrame"%'`,
+      ).bind(artistId).run();
+      await upsertRoomTheme(env, artistId, { themeId, ...curated }, null);
+      return json({ ok: true, ...(await studioState(env, user)) });
+    }
+
+    const raw = isRecord(body.selection) ? body.selection : {};
+    const selection = {
+      frame: typeof raw.frame === 'string' ? raw.frame : '',
+      wall: typeof raw.wall === 'string' ? raw.wall : '',
+      ceiling: typeof raw.ceiling === 'string' ? raw.ceiling : '',
+      floor: typeof raw.floor === 'string' ? raw.floor : '',
+    };
+    const problem = themeProblem(selection);
+    if (problem) studioFail(400, problem);
+    await upsertRoomTheme(env, artistId, current, selection);
+    if (mode === 'draft') {
+      return json({ ok: true, ...(await studioState(env, user)) });
+    }
+
+    // Submit: replace any pending theme request with this mix.
+    await env.DB.prepare(
+      `DELETE FROM studio_requests WHERE artist_id = ? AND type = 'room-edit'
+         AND status = 'review' AND payload_json LIKE '%"themeFrame"%'`,
+    ).bind(artistId).run();
+    const payload = {
+      title: room.exhibition_title ?? room.name,
+      themeFrame: selection.frame,
+      themeWall: selection.wall,
+      themeCeiling: selection.ceiling,
+      themeFloor: selection.floor,
+      themeBeforeFrame: current.frame,
+      themeBeforeWall: current.wall,
+      themeBeforeCeiling: current.ceiling,
+      themeBeforeFloor: current.floor,
+    };
+    const nowMs = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO studio_requests (id, artist_id, type, artwork_id, status, note, seen,
+         payload_json, image_key, created_at, updated_at, reviewed_by)
+       VALUES (?, ?, 'room-edit', NULL, 'review', '', 0, ?, NULL, ?, ?, NULL)`,
+    ).bind(`req-theme-${nowMs}`, artistId, JSON.stringify(payload), nowMs, nowMs).run();
     return json({ ok: true, ...(await studioState(env, user)) });
   } catch (error) {
     if (error instanceof StudioHttpError) return fail(error.status, error.message);
@@ -2948,6 +3200,9 @@ export async function onRequest(context: Context): Promise<Response> {
     }
     if (method === 'POST' && path === '/api/studio/state') {
       return studioSync(request, env, user);
+    }
+    if (method === 'POST' && path === '/api/studio/theme') {
+      return studioTheme(request, env, user);
     }
     if (method === 'POST' && path === '/api/studio/nft-acceptance') {
       return studioNftAcceptance(request, env, user);

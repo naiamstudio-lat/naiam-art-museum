@@ -1,4 +1,5 @@
 import { language, type Language } from '../i18n/language';
+import type { RoomThemeSelection } from '../scene/roomTheme';
 
 /**
  * One room per artist: the core Naiam Art Museum model.
@@ -30,6 +31,8 @@ export interface ArtistRoom {
    * place (no placeholder, no gap).
    */
   photo?: string;
+  /** Artist-chosen room aesthetics; absent = classic dark gallery. */
+  theme?: RoomThemeSelection;
 }
 
 const WALLS = { charcoal: '#26262f', deepTeal: '#1e2e2c', deepViolet: '#2b2138' } as const;

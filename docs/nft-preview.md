@@ -43,3 +43,14 @@ Seed data: Iván Faleschini's room "El despertar Ikira" with its four
 published works. Artist and platform access for testing is by
 one-time invite links (`/panel?invite=...&next=/`), which create the
 account password and return to the museum signed in.
+
+Room aesthetics (artist, Modo estudio → Estética): four curated
+themes (classic dark gallery, bright white museum, contemporary
+concrete, deep botanical green) apply instantly and persist per room
+in `room_themes`; a custom mix from the closed material catalog
+(frames, walls, ceiling, floor) saves as draft and publishes only
+after platform approval with before/after. Illegible combinations
+(frame/wall same tone, polished floor with ivory walls, ceiling not
+following the wall tone) are blocked in the UI and server-side.
+Visitors always see the published selection; lighting temperature
+and sign/panel contrast follow the theme and wall luminance.

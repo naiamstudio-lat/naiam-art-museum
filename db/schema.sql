@@ -237,3 +237,19 @@ CREATE TABLE IF NOT EXISTS nft_records (
   updated_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_nft_records_artist ON nft_records(artist_id);
+
+-- Room aesthetics (preview studio): published selection per room from
+-- a closed material catalog. theme_id is set for curated themes; a
+-- custom mix stores theme_id NULL plus material ids, and only
+-- publishes after platform approval. draft_json holds the artist's
+-- unpublished custom mix; visitors never read it.
+CREATE TABLE IF NOT EXISTS room_themes (
+  artist_id TEXT PRIMARY KEY,
+  theme_id TEXT,
+  frame_id TEXT NOT NULL DEFAULT 'gold',
+  wall_id TEXT NOT NULL DEFAULT 'graphite',
+  ceiling_id TEXT NOT NULL DEFAULT 'dark',
+  floor_id TEXT NOT NULL DEFAULT 'dark-wood',
+  draft_json TEXT,
+  updated_at TEXT NOT NULL DEFAULT ''
+);

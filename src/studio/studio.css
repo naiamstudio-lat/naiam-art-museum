@@ -164,3 +164,45 @@
      the minimap clear of the wrapped ES/EN row in preview only. */
   :has(> .vg-preview-banner) > .hud { top: calc(8.6rem + var(--event-bar-height,0px) + env(safe-area-inset-top)); }
 }
+
+/* Room aesthetics selector */
+.vg-studio__theme { padding: 1.6rem 1.8rem 1.8rem; }
+.vg-studio__theme h2 { margin: 2px 0 6px; }
+.vg-studio__themegrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0 6px; }
+.vg-studio__themecard { display: flex; flex-direction: column; gap: 5px; text-align: left;
+  background: rgba(255,255,255,.05); border: 1px solid var(--line); border-radius: 14px;
+  padding: 10px; color: var(--ink); cursor: pointer; font: inherit; }
+.vg-studio__themecard.on { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
+.vg-studio__themecard b { font-size: 15px; }
+.vg-studio__themecard b em { color: var(--gold); font-style: normal; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.vg-studio__themecard > span { color: var(--dim); font-size: 13px; line-height: 1.35; }
+.vg-studio__themeswatch { position: relative; display: block; height: 74px; border-radius: 10px; overflow: hidden; border: 1px solid rgba(255,255,255,.18); }
+.vg-studio__themeswatch i { position: absolute; left: 50%; top: 46%; width: 34px; height: 42px;
+  transform: translate(-50%,-50%); border: 4px solid; background: rgba(20,20,28,.55); border-radius: 2px; }
+.vg-studio__themehead { margin: 18px 0 2px; font-size: 17px; }
+.vg-studio__swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.vg-studio__swatches button { display: flex; align-items: center; gap: 7px; min-height: 44px;
+  background: rgba(255,255,255,.05); border: 1px solid var(--line); border-radius: 999px;
+  padding: 6px 12px 6px 7px; color: var(--ink); cursor: pointer; font: inherit; font-size: 13px; }
+.vg-studio__swatches button.on { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
+.vg-studio__swatches button i { width: 26px; height: 26px; border-radius: 50%; border: 1px solid rgba(255,255,255,.35); flex: none; }
+.vg-studio__note.err { color: #ff9d9d; }
+.vg-studio__note.warn { color: var(--gold); }
+.vg-studio__beforeafter { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
+.vg-studio__beforeafter > div { display: flex; flex-direction: column; gap: 5px; }
+.vg-studio__beforeafter span { color: var(--dim); font-size: 12.5px; line-height: 1.4; }
+@media (max-width: 700px) {
+  .vg-studio__theme { padding: 1.2rem 1.1rem 1.4rem; }
+  .vg-studio__themegrid { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .vg-studio__themeswatch { height: 58px; }
+  .vg-studio__themecard { padding: 8px; }
+  .vg-studio__themecard b { font-size: 14px; }
+  .vg-studio__swatches button { min-height: 46px; }
+}
+
+.vg-studio__themeframe .vg-studio__themeswatch { height: 100%; border: 0; border-radius: 0; }
+.vg-studio__themeframe .vg-studio__themeswatch i { width: 72px; height: 92px; border-width: 7px; }
+@media (max-width: 700px) {
+  /* Theme selector stays a bottom sheet with the room visible above. */
+  .vg-studio__popup:has(.vg-studio__theme) { max-height: 80dvh; }
+}

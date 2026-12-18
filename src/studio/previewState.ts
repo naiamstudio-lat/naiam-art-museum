@@ -41,8 +41,21 @@ export interface StudioRequest {
   payload: Record<string, string> | null;
 }
 
+export interface StudioRoomTheme {
+  themeId: string | null;
+  frame: string;
+  wall: string;
+  ceiling: string;
+  floor: string;
+}
+export type StudioThemeDraft = Omit<StudioRoomTheme, 'themeId'>;
+
 export interface StudioState {
-  room: { id?: string; slug?: string | null; title: string; artist: string; bio: string; photo: string };
+  room: {
+    id?: string; slug?: string | null; title: string; artist: string; bio: string; photo: string;
+    theme?: StudioRoomTheme;
+    themeDraft?: StudioThemeDraft | null;
+  };
   artworks: StudioArtwork[];
   requests: StudioRequest[];
 }
@@ -135,6 +148,21 @@ export async function saveStudioStateRemote(state: StudioState): Promise<StudioS
   return parseStudioState(isRecord(data.state) ? data.state : data);
 }
 
+/** POST /api/studio/theme — curated theme, custom draft, or submit for review. */
+export async function saveRoomThemeRemote(
+  body:
+    | { mode: 'theme'; themeId: string }
+    | { mode: 'draft' | 'submit'; selection: StudioThemeDraft },
+): Promise<StudioState> {
+  const data = await studioFetch('studio/theme', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!isRecord(data)) throw new StudioApiError(0, 'Studio API: respuesta inválida');
+  return parseStudioState(isRecord(data.state) ? data.state : data);
+}
+
 /** POST /api/studio/nft-acceptance — the recorded acceptance that gates minting. */
 export async function recordNftAcceptance(payload: NftAcceptancePayload): Promise<void> {
   await studioFetch('studio/nft-acceptance', {
@@ -184,6 +212,10 @@ function parseStudioState(data: Record<string, unknown>): StudioState {
       artist: text(room.artist),
       bio: text(room.bio),
       photo: text(room.photo),
+      ...(isRecord(room.theme) ? { theme: parseRoomTheme(room.theme) } : {}),
+      ...('themeDraft' in room
+        ? { themeDraft: isRecord(room.themeDraft) ? parseThemeDraft(room.themeDraft) : null }
+        : {}),
     },
     artworks: Array.isArray(data.artworks)
       ? data.artworks.filter(isRecord).map(parseArtwork).filter((artwork) => artwork.id)
@@ -251,4 +283,18 @@ function parseRequest(data: Record<string, unknown>): StudioRequest {
     seen: data.seen === true,
     payload,
   };
+}
+
+function parseRoomTheme(data: Record<string, unknown>): StudioRoomTheme {
+  return {
+    themeId: typeof data.themeId === 'string' && data.themeId ? data.themeId : null,
+    frame: text(data.frame) || 'gold',
+    wall: text(data.wall) || 'graphite',
+    ceiling: text(data.ceiling) || 'dark',
+    floor: text(data.floor) || 'dark-wood',
+  };
+}
+function parseThemeDraft(data: Record<string, unknown>): StudioThemeDraft {
+  const theme = parseRoomTheme(data);
+  return { frame: theme.frame, wall: theme.wall, ceiling: theme.ceiling, floor: theme.floor };
 }

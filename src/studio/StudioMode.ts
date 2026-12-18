@@ -5,9 +5,24 @@ import { language, onLanguageChange } from '../i18n/language';
 import type { RoomManager } from '../rooms/RoomManager';
 import type { WallId } from '../scene/Room';
 import {
+  CEILING_MATERIALS,
+  DEFAULT_ROOM_THEME,
+  FLOOR_MATERIALS,
+  FRAME_MATERIALS,
+  ROOM_THEMES,
+  WALL_MATERIALS,
+  ceilingMaterial,
+  floorMaterial,
+  frameMaterial,
+  themeProblem,
+  wallMaterial,
+  type RoomThemeSelection,
+} from '../scene/roomTheme';
+import {
   fetchStudioState,
   logoutStudioSession,
   recordNftAcceptance,
+  saveRoomThemeRemote,
   saveStudioStateRemote,
   StudioApiError,
   studioImageUrl,
@@ -117,6 +132,8 @@ export class StudioMode {
   private formImg = '';
   private formIntent: NftIntent = 'none';
   private toastTimer: number | undefined;
+  /** Selection currently previewed in the scene but not published. */
+  private themePreview: RoomThemeSelection | null = null;
   private placedForRoom = -1;
 
   private readonly options: StudioModeOptions;
@@ -138,6 +155,7 @@ export class StudioMode {
         <button type="button" data-view="room"></button>
         <button type="button" data-view="works"></button>
         <button type="button" data-view="requests"></button>
+        <button type="button" data-action="theme"></button>
         <button type="button" data-action="share"></button>
         <button type="button" data-action="exit"></button>
         <button type="button" data-action="logout"></button>
@@ -163,6 +181,7 @@ export class StudioMode {
       const target = (event.target as HTMLElement).closest<HTMLElement>('button');
       if (!target) return;
       if (target.dataset.view) this.setView(target.dataset.view as View);
+      else if (target.dataset.action === 'theme') this.openTheme();
       else if (target.dataset.action === 'share') this.openShare();
       else if (target.dataset.action === 'exit') this.deactivate();
       else if (target.dataset.action === 'logout') void this.logout();
@@ -436,6 +455,9 @@ export class StudioMode {
       button.innerHTML = `${esc(labels[view])}${badge ? `<span class="vg-studio__badge">${badge}</span>` : ''}`;
       button.classList.toggle('on', view === this.view);
     });
+    const themeButton = this.dockEl.querySelector<HTMLElement>('[data-action="theme"]')!;
+    themeButton.textContent = language() === 'es' ? 'Estética' : 'Aesthetics';
+    themeButton.hidden = this.role !== 'artist';
     this.dockEl.querySelector('[data-action="share"]')!.textContent = copy.share;
     this.dockEl.querySelector('[data-action="exit"]')!.textContent = copy.exit;
     this.dockEl.querySelector('[data-action="logout"]')!.textContent = copy.logout;
@@ -532,7 +554,8 @@ export class StudioMode {
         texture.dispose();
       });
     }
-    const gold = new THREE.MeshStandardMaterial({ color: 0xc29a4c, metalness: 0.85, roughness: 0.35 });
+    const frameSpec = frameMaterial((this.themePreview ?? this.publishedTheme()).frame);
+    const gold = new THREE.MeshStandardMaterial({ color: frameSpec.color, metalness: frameSpec.metalness, roughness: frameSpec.roughness });
     const bar = (x: number, y: number, w: number, h: number) => {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), gold);
       mesh.position.set(x, y, 0.03);
@@ -671,6 +694,7 @@ export class StudioMode {
   private closeOverlay(): void {
     this.overlayEl.innerHTML = '';
     this.nftCtx = null;
+    this.revertThemePreview();
     if (this.active) this.options.controls.enabled = this.view === 'room';
     this.projectChips();
   }
@@ -956,6 +980,160 @@ export class StudioMode {
     location.reload();
   }
 
+
+  /* ---------- Room aesthetics: curated themes + custom mix ---------- */
+
+  private publishedTheme(): RoomThemeSelection {
+    return this.state.room.theme ?? { ...DEFAULT_ROOM_THEME };
+  }
+
+  private previewTheme(selection: RoomThemeSelection): void {
+    this.themePreview = selection;
+    const artistId = this.state.room.id ?? this.options.session.artistId;
+    if (artistId) this.options.rooms.applyTheme(artistId, selection);
+    this.rebuildGhostFrames();
+  }
+
+  private revertThemePreview(): void {
+    if (!this.themePreview) return;
+    this.themePreview = null;
+    const artistId = this.state.room.id ?? this.options.session.artistId;
+    if (artistId) this.options.rooms.applyTheme(artistId, this.publishedTheme());
+    this.rebuildGhostFrames();
+  }
+
+  private themeSwatch(selection: Omit<RoomThemeSelection, 'themeId'>): string {
+    const wall = wallMaterial(selection.wall).color;
+    const floor = floorMaterial(selection.floor).color;
+    const frame = frameMaterial(selection.frame).color;
+    const ceiling = ceilingMaterial(selection.ceiling).color;
+    return `<span class="vg-studio__themeswatch" style="background:linear-gradient(180deg, ${ceiling} 0 14%, ${wall} 14% 78%, ${floor} 78% 100%)">
+      <i style="border-color:${frame}"></i></span>`;
+  }
+
+  private openTheme(): void {
+    if (this.role !== 'artist') return;
+    const es = language() === 'es';
+    const published = this.publishedTheme();
+    let custom = { ...(this.state.room.themeDraft ?? published) };
+    const pendingTheme = this.state.requests.some(
+      (request) => request.type === 'room-edit' && request.status === 'review' && request.payload?.themeFrame,
+    );
+    const materialRow = (
+      label: string,
+      part: 'frame' | 'wall' | 'ceiling' | 'floor',
+      materials: readonly { id: string; name: { es: string; en: string }; color: string }[],
+    ) => `
+      <div class="vg-studio__label">${label}</div>
+      <div class="vg-studio__swatches" data-part="${part}">
+        ${materials.map((material) => `
+          <button type="button" data-material="${material.id}" class="${custom[part] === material.id ? 'on' : ''}"
+            title="${esc(es ? material.name.es : material.name.en)}" aria-label="${esc(es ? material.name.es : material.name.en)}">
+            <i style="background:${material.color}"></i><span>${esc(es ? material.name.es : material.name.en)}</span>
+          </button>`).join('')}
+      </div>`;
+    this.openOverlay(`
+      <div class="vg-studio__theme">
+        <div class="vg-studio__eyebrow">${es ? 'Estética de la sala' : 'Room aesthetics'}</div>
+        <h2>${es ? 'Tu sala, tu atmósfera' : 'Your room, your atmosphere'}</h2>
+        <p class="vg-studio__sub">${es
+          ? 'La sala se actualiza en vivo detrás de este popup. Un tema curado se aplica al instante; una mezcla propia entra a revisión y el visitante sigue viendo la estética actual.'
+          : 'The room updates live behind this popup. A curated theme applies instantly; your own mix enters review and visitors keep seeing the current aesthetics.'}</p>
+        ${pendingTheme ? `<p class="vg-studio__note warn">${es ? 'Ya tenés una mezcla en revisión. Aplicar un tema curado la reemplaza.' : 'You already have a mix in review. Applying a curated theme replaces it.'}</p>` : ''}
+        <div class="vg-studio__themegrid">
+          ${ROOM_THEMES.map((theme) => `
+            <button type="button" class="vg-studio__themecard ${published.themeId === theme.id ? 'on' : ''}" data-theme="${theme.id}">
+              ${this.themeSwatch(theme.selection)}
+              <b>${esc(es ? theme.name.es : theme.name.en)}${theme.featured ? ` <em>${es ? 'Destacado' : 'Featured'}</em>` : ''}</b>
+              <span>${esc(es ? theme.tagline.es : theme.tagline.en)}</span>
+              ${published.themeId === theme.id ? `<span class="vg-studio__pill ok">${es ? 'Actual' : 'Current'}</span>` : ''}
+            </button>`).join('')}
+        </div>
+        <h3 class="vg-studio__themehead">${es ? 'O armá tu mezcla' : 'Or build your mix'}</h3>
+        ${materialRow(es ? 'Marcos' : 'Frames', 'frame', FRAME_MATERIALS)}
+        ${materialRow(es ? 'Paredes' : 'Walls', 'wall', WALL_MATERIALS)}
+        ${materialRow(es ? 'Techo' : 'Ceiling', 'ceiling', CEILING_MATERIALS)}
+        ${materialRow(es ? 'Piso' : 'Floor', 'floor', FLOOR_MATERIALS)}
+        <p class="vg-studio__note" id="vg-theme-problem" role="status"></p>
+        <div class="vg-studio__btnrow">
+          <button type="button" class="vg-studio__btn ghost" id="vg-theme-draft">${es ? 'Guardar borrador' : 'Save draft'}</button>
+          <button type="button" class="vg-studio__btn" id="vg-theme-submit">${es ? 'Enviar a revisión' : 'Send for review'}</button>
+        </div>
+        <button type="button" class="vg-studio__btn ghost" data-back-room>${es ? 'Volver a la sala' : 'Back to the room'}</button>
+      </div>`);
+    this.overlayEl.querySelector('[data-back-room]')!.addEventListener('click', () => this.closeOverlay());
+
+    const problemEl = this.overlayEl.querySelector<HTMLElement>('#vg-theme-problem')!;
+    const draftButton = this.overlayEl.querySelector<HTMLButtonElement>('#vg-theme-draft')!;
+    const submitButton = this.overlayEl.querySelector<HTMLButtonElement>('#vg-theme-submit')!;
+    const refreshCustom = () => {
+      const problem = themeProblem(custom);
+      problemEl.textContent = problem ? (es ? problem.es : problem.en) : '';
+      problemEl.classList.toggle('err', Boolean(problem));
+      draftButton.disabled = Boolean(problem);
+      submitButton.disabled = Boolean(problem);
+      this.previewTheme({ themeId: null, ...custom });
+    };
+    this.overlayEl.querySelectorAll('[data-part]').forEach((row) => {
+      row.querySelectorAll('[data-material]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const part = (row as HTMLElement).dataset.part as keyof typeof custom;
+          custom = { ...custom, [part]: (button as HTMLElement).dataset.material! };
+          row.querySelectorAll('[data-material]').forEach((other) =>
+            other.classList.toggle('on', other === button));
+          refreshCustom();
+        });
+      });
+    });
+    // Start from the draft preview when one exists, else the published room.
+    if (this.state.room.themeDraft) refreshCustom();
+
+    this.overlayEl.querySelectorAll('[data-theme]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const theme = ROOM_THEMES.find((item) => item.id === (button as HTMLElement).dataset.theme);
+        if (!theme) return;
+        this.previewTheme({ themeId: theme.id, ...theme.selection });
+        try {
+          const authoritative = await saveRoomThemeRemote({ mode: 'theme', themeId: theme.id });
+          this.applyAuthoritativeState(authoritative);
+          this.themePreview = null;
+          this.toast(es
+            ? `Tema «${theme.name.es}» aplicado. Ya se ve así para el visitante.`
+            : `Theme “${theme.name.en}” applied. Visitors already see it.`);
+          this.openTheme();
+        } catch (error) {
+          this.revertThemePreview();
+          this.toast(error instanceof StudioApiError ? error.message : (es ? 'No se pudo aplicar el tema.' : 'Could not apply the theme.'));
+        }
+      });
+    });
+    draftButton.addEventListener('click', async () => {
+      try {
+        const authoritative = await saveRoomThemeRemote({ mode: 'draft', selection: custom });
+        this.applyAuthoritativeState(authoritative);
+        this.toast(es ? 'Borrador guardado. El visitante sigue viendo la estética actual.' : 'Draft saved. Visitors keep seeing the current aesthetics.');
+      } catch (error) {
+        this.toast(error instanceof StudioApiError ? error.message : (es ? 'No se pudo guardar el borrador.' : 'Could not save the draft.'));
+      }
+    });
+    submitButton.addEventListener('click', async () => {
+      try {
+        const authoritative = await saveRoomThemeRemote({ mode: 'submit', selection: custom });
+        this.applyAuthoritativeState(authoritative);
+        this.revertThemePreview();
+        this.refreshStudioScene();
+        this.confirmSent(
+          es ? 'Estética en revisión' : 'Aesthetics in review',
+          es
+            ? 'Tu mezcla entró a revisión con el antes y el después. El visitante sigue viendo la estética actual hasta que la plataforma la apruebe.'
+            : 'Your mix entered review with before and after. Visitors keep seeing the current aesthetics until the platform approves it.',
+        );
+      } catch (error) {
+        this.toast(error instanceof StudioApiError ? error.message : (es ? 'No se pudo enviar a revisión.' : 'Could not send for review.'));
+      }
+    });
+  }
+
   private openShare(): void {
     const es = language() === 'es';
     const slug = this.state.room.slug;
@@ -1044,7 +1222,9 @@ export class StudioMode {
         photo: this.formImg,
       };
       if (!payload.title) return this.toast(es ? 'La sala necesita un título.' : 'The room needs a title.');
-      this.state.requests = this.state.requests.filter((request) => !(request.type === 'room-edit' && request.status === 'review'));
+      this.state.requests = this.state.requests.filter(
+        (request) => !(request.type === 'room-edit' && request.status === 'review' && !request.payload?.themeFrame),
+      );
       this.state.requests.unshift({ id: `req-${Date.now()}`, type: 'room-edit', artworkId: null, status: 'review', at: Date.now(), note: '', payload });
       this.save();
       this.refreshStudioScene();
@@ -1060,6 +1240,9 @@ export class StudioMode {
 
   private requestTitle(request: StudioRequest): string {
     const es = language() === 'es';
+    if (request.type === 'room-edit' && request.payload?.themeFrame) {
+      return es ? 'Estética de la sala' : 'Room aesthetics';
+    }
     if (request.type === 'room-edit') return es ? 'Cambios en la sala' : 'Room changes';
     const artwork = request.artworkId ? this.artwork(request.artworkId) : undefined;
     const prefix = request.type === 'artwork-new' ? (es ? 'Nueva obra: ' : 'New artwork: ') : (es ? 'Cambio en: ' : 'Change in: ');
@@ -1104,13 +1287,15 @@ export class StudioMode {
             <b>${es ? 'Marco libre' : 'Free frame'}</b><span>${es ? 'Nueva obra' : 'New artwork'}</span>
           </button>` : ''}
       </div>
-      ${this.role === 'artist' ? `<button type="button" class="vg-studio__btn ghost" data-edit-room>${es ? 'Editar sala: título, foto y bio' : 'Edit room: title, photo and bio'}</button>` : ''}`;
+      ${this.role === 'artist' ? `<button type="button" class="vg-studio__btn ghost" data-edit-room>${es ? 'Editar sala: título, foto y bio' : 'Edit room: title, photo and bio'}</button>
+      <button type="button" class="vg-studio__btn ghost" data-theme-room>${es ? 'Estética de la sala: marcos, piso, paredes y techo' : 'Room aesthetics: frames, floor, walls and ceiling'}</button>` : ''}`;
     this.sheetEl.classList.remove('hidden');
     this.sheetEl.querySelectorAll('[data-goto]').forEach((element) => {
       element.addEventListener('click', () => this.openArtwork((element as HTMLElement).dataset.goto!));
     });
     this.sheetEl.querySelector('[data-add]')?.addEventListener('click', () => this.openCreate());
     this.sheetEl.querySelector('[data-edit-room]')?.addEventListener('click', () => this.openRoomEdit());
+    this.sheetEl.querySelector('[data-theme-room]')?.addEventListener('click', () => this.openTheme());
   }
 
   private renderRequests(): void {
@@ -1184,16 +1369,32 @@ export class StudioMode {
     const es = language() === 'es';
     const artwork = request.artworkId ? this.artwork(request.artworkId) : undefined;
     const isRoom = request.type === 'room-edit';
+    const isTheme = Boolean(isRoom && request.payload?.themeFrame);
+    const themeAfter = isTheme ? {
+      frame: request.payload!.themeFrame!, wall: request.payload!.themeWall ?? 'graphite',
+      ceiling: request.payload!.themeCeiling ?? 'dark', floor: request.payload!.themeFloor ?? 'dark-wood',
+    } : null;
+    const themeBefore = isTheme ? {
+      frame: request.payload!.themeBeforeFrame ?? 'gold', wall: request.payload!.themeBeforeWall ?? 'graphite',
+      ceiling: request.payload!.themeBeforeCeiling ?? 'dark', floor: request.payload!.themeBeforeFloor ?? 'dark-wood',
+    } : null;
+    const themeNames = (selection: typeof themeAfter) => selection ? [
+      frameMaterial(selection.frame).name, wallMaterial(selection.wall).name,
+      ceilingMaterial(selection.ceiling).name, floorMaterial(selection.floor).name,
+    ].map((name) => es ? name.es : name.en).join(' · ') : '';
     const data = request.payload ?? (artwork
       ? { title: artwork.title, technique: artwork.technique, year: artwork.year, desc: artwork.desc, price: artwork.price, img: artwork.img, nftIntent: artwork.nftIntent }
       : null);
     this.openOverlay(`
       <div class="vg-studio__cols">
         <div class="vg-studio__artcol">
-          <div class="vg-studio__frame"><img src="${esc(this.requestImage(request))}" alt="">
-            <span class="vg-studio__chip rev">${es ? 'En revisión' : 'In review'}</span></div>
+          ${isTheme
+            ? `<div class="vg-studio__frame vg-studio__themeframe">${this.themeSwatch(themeAfter!)}
+                <span class="vg-studio__chip rev">${es ? 'En revisión' : 'In review'}</span></div>`
+            : `<div class="vg-studio__frame"><img src="${esc(this.requestImage(request))}" alt="">
+                <span class="vg-studio__chip rev">${es ? 'En revisión' : 'In review'}</span></div>`}
           <div class="vg-studio__plaque"><b>${esc(isRoom ? request.payload?.title : data?.title)}</b>
-          <span>${es ? 'Así se vería colgada en la sala' : 'How it would hang in the room'}</span></div>
+          <span>${isTheme ? (es ? 'Así quedaría la sala' : 'How the room would look') : (es ? 'Así se vería colgada en la sala' : 'How it would hang in the room')}</span></div>
           ${artwork ? `<button type="button" class="vg-studio__btn ghost" id="vg-focus-room">${es ? 'Ver en la sala 3D' : 'View in the 3D room'}</button>` : ''}
         </div>
         <div class="vg-studio__formcol">
@@ -1201,10 +1402,16 @@ export class StudioMode {
           <h2>${esc(this.requestTitle(request))}</h2>
           <p class="vg-studio__sub">${esc(this.state.room.artist)} · ${es ? 'sala' : 'room'} ${esc(this.state.room.title)}${isRoom ? '' : ` · ${esc(data?.technique ?? '')} ${esc(data?.year ?? '')} ${data?.price ? `· ${esc(data.price)}` : ''} · NFT: ${data?.nftIntent === 'certificate' ? (es ? 'certificado solicitado' : 'certificate requested') : data?.nftIntent === 'license' ? (es ? 'licencia solicitada' : 'licence requested') : (es ? 'sin NFT' : 'no NFT')}`}</p>
           ${!isRoom && data?.desc ? `<p class="vg-studio__sub" style="margin-top:8px">${esc(data.desc)}</p>` : ''}
-          ${isRoom ? `<p class="vg-studio__sub" style="margin-top:8px">${esc(request.payload?.bio)}</p>` : ''}
+          ${isRoom && !isTheme ? `<p class="vg-studio__sub" style="margin-top:8px">${esc(request.payload?.bio)}</p>` : ''}
+          ${isTheme ? `
+            <div class="vg-studio__beforeafter">
+              <div>${this.themeSwatch(themeBefore!)}<b>${es ? 'Antes' : 'Before'}</b><span>${esc(themeNames(themeBefore))}</span></div>
+              <div>${this.themeSwatch(themeAfter!)}<b>${es ? 'Después' : 'After'}</b><span>${esc(themeNames(themeAfter))}</span></div>
+            </div>
+            <button type="button" class="vg-studio__btn ghost" id="vg-preview-theme">${es ? 'Ver la propuesta en la sala' : 'Preview the proposal in the room'}</button>` : ''}
           <label class="vg-studio__label" for="vg-review-note">${es ? 'Nota para el artista (si pedís cambios o rechazás)' : 'Note for the artist (when requesting changes or rejecting)'}</label>
           <textarea id="vg-review-note" placeholder="${es ? 'Ej.: la foto está oscura, ¿podés subir una con más luz?' : 'E.g. the photo is dark, could you upload a brighter one?'}"></textarea>
-          <button type="button" class="vg-studio__btn" id="vg-approve">${isRoom ? (es ? 'Aprobar cambios de sala' : 'Approve room changes') : (es ? 'Aprobar y colgar' : 'Approve and hang')}</button>
+          <button type="button" class="vg-studio__btn" id="vg-approve">${isTheme ? (es ? 'Aprobar y publicar estética' : 'Approve and publish aesthetics') : isRoom ? (es ? 'Aprobar cambios de sala' : 'Approve room changes') : (es ? 'Aprobar y colgar' : 'Approve and hang')}</button>
           <div class="vg-studio__btnrow">
             <button type="button" class="vg-studio__btn ghost" id="vg-changes">${es ? 'Pedir cambios' : 'Request changes'}</button>
             <button type="button" class="vg-studio__btn danger" id="vg-reject">${es ? 'Rechazar' : 'Reject'}</button>
@@ -1213,6 +1420,10 @@ export class StudioMode {
         </div>
       </div>`);
     this.overlayEl.querySelector('[data-back-queue]')!.addEventListener('click', () => this.closeOverlay());
+    this.overlayEl.querySelector('#vg-preview-theme')?.addEventListener('click', () => {
+      if (themeAfter) this.previewTheme({ themeId: null, ...themeAfter });
+      this.toast(es ? 'Propuesta aplicada solo en tu vista. Cerrá el popup para volver a la estética vigente.' : 'Proposal applied only in your view. Close the popup to return to the current aesthetics.');
+    });
     this.overlayEl.querySelector('#vg-focus-room')?.addEventListener('click', () => {
       if (!artwork) return;
       this.closeOverlay();
