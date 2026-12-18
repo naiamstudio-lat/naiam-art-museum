@@ -349,10 +349,10 @@ async function createMuseum(): Promise<void> {
   if (requestedRoomSlug && requestedIndex < 0) roomUnavailable = true;
   // A signed-in artist lands in their own room when it is published
   // (it is in the real catalog); a direct room link still wins.
-  const ownRoomIndex =
-    session?.role === 'artist' && session.artistId
-      ? plans.findIndex((plan) => plan.artist.id === session.artistId)
-      : -1;
+  const ownArtistId = session?.role === 'artist' ? session.artistId : null;
+  const ownRoomIndex = ownArtistId
+    ? plans.findIndex((plan) => plan.artist.id === ownArtistId)
+    : -1;
   const startIndex = requestedIndex >= 0 ? requestedIndex : ownRoomIndex >= 0 ? ownRoomIndex : 0;
   if (requestedIndex >= 0) {
     const artist = plans[requestedIndex].artist;
@@ -491,7 +491,7 @@ async function initStudio(current: MuseumSession | null): Promise<void> {
     return;
   }
   studio = new StudioMode({
-    container,
+    container: container! ,
     scene: museum.scene,
     camera: museum.camera,
     controls,
