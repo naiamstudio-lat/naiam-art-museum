@@ -86,7 +86,7 @@ export const ROOM_THEMES: readonly RoomTheme[] = [
   {
     id: 'concrete',
     name: { es: 'Concreto contemporáneo', en: 'Contemporary concrete' },
-    tagline: { es: 'Cemento, piso pulido y aluminio negro.', en: 'Cement, polished floor and black aluminum.' },
+    tagline: { es: 'Cemento, piso pulido y marcos de aluminio.', en: 'Cement, polished floor and aluminum frames.' },
     selection: { frame: 'aluminum', wall: 'cement', ceiling: 'concrete', floor: 'polished-gray' },
     light: { spot: '#f4f6ff', ambient: '#eef1f6', ambientIntensity: 1.15 },
   },
