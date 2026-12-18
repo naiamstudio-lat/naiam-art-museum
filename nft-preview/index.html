@@ -1,191 +1,638 @@
 <!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏛️</text></svg>">
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>V</text></svg>">
 <meta name="robots" content="noindex,nofollow,noarchive">
-<title>Vanguardiart NFT — Preview funcional testnet</title>
-<meta name="description" content="Preview funcional testnet. Sin dinero real.">
+<title>Vanguardiart · Modo estudio (preview)</title>
+<meta name="description" content="Preview del panel de artista inmersivo de Vanguardiart. Testnet, sin dinero real.">
 <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
 <style>
-:root{--bg:#07070b;--card:#12121c;--ink:#f5f1e8;--mut:#b9b3a6;--gold:#d9ba7c;--mint:#5eead4;--vio:#a78bfa;--bad:#fca5a5;--ok:#86efac}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.5}
-.banner{background:#f59e0b;color:#111;font-weight:800;text-align:center;padding:10px 14px;position:sticky;top:0;z-index:9}
-.wrap{max-width:1100px;margin:auto;padding:20px 16px 60px}h1{font-size:clamp(28px,5vw,46px);margin:14px 0 6px}h2{margin:0 0 12px;font-size:22px}h3{margin:18px 0 8px}
-.sub{color:var(--mut);max-width:760px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px}
-.card{background:var(--card);border:1px solid #2a2a3d;border-radius:16px;padding:16px;margin:14px 0}
-.art{cursor:pointer}.art[aria-selected=true]{outline:2px solid var(--gold)}.thumb{height:130px;border-radius:12px;display:grid;place-items:center;font-size:34px;background:linear-gradient(145deg,#2a2140,#173b38)}
-.badge{display:inline-block;background:#2a2140;color:var(--gold);border:1px solid var(--gold);border-radius:999px;padding:2px 10px;font-size:13px;font-weight:700}
-button{background:var(--gold);color:#111;border:0;border-radius:10px;padding:11px 16px;font-weight:800;cursor:pointer;margin:4px 4px 4px 0}
-button.secondary{background:#23233a;color:var(--ink);border:1px solid #44445f}button:disabled{opacity:.45;cursor:not-allowed}
-input,select,textarea{width:100%;background:#0b0b14;color:var(--ink);border:1px solid #3a3a55;border-radius:10px;padding:10px;margin:4px 0 10px}
-label{font-size:14px;color:var(--mut)} .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:640px){.row{grid-template-columns:1fr}}
-pre{white-space:pre-wrap;word-break:break-word;background:#0b0b14;border:1px solid #2a2a3d;border-radius:12px;padding:14px;max-height:420px;overflow:auto;font-size:13px}
-.splitbar{display:flex;height:26px;border-radius:8px;overflow:hidden;margin:10px 0}.splitbar i{display:block}
-.legend{display:flex;gap:14px;flex-wrap:wrap}.dot{width:12px;height:12px;border-radius:50%;display:inline-block}
-.status{padding:10px 12px;border-radius:10px;background:#0b0b14;border:1px solid #2a2a3d;word-break:break-word}.ok{color:var(--ok)}.warn{color:#fcd34d}.err{color:var(--bad)}
-small{color:var(--mut)} .steps{display:flex;gap:8px;flex-wrap:wrap}.steps span{border:1px solid #3a3a55;border-radius:999px;padding:4px 10px;font-size:13px}
-@media print{.banner,button{display:none}}
+:root{--ink:#f4efe6;--mut:#b9b0a0;--gold:#c9a959;--gold2:#8a7648;--mint:#5eead4;--vio:#a78bfa;--panel:#171221;--line:#453a5e;--ok:#7fe3c0;--warn:#ffd98a;--bad:#fca5a5}
+*{box-sizing:border-box;margin:0}html,body{height:100%}
+body{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:#07070c;color:var(--ink);overflow:hidden}
+button{font-family:inherit;cursor:pointer}input,select,textarea{font-family:inherit}
+.stage{position:fixed;inset:0;background:radial-gradient(ellipse 72% 46% at 50% 0%,#3a3450 0%,transparent 62%),linear-gradient(#17141f 0%,#0d0b13 55%,#050408 100%);overflow:hidden}
+.floor{position:absolute;left:-10%;right:-10%;bottom:0;height:27%;background:linear-gradient(#2a2138,#0a0810);transform:perspective(620px) rotateX(40deg);transform-origin:bottom;border-top:1px solid #55456e;pointer-events:none}
+.spot{position:absolute;top:0;width:190px;height:64%;background:linear-gradient(rgba(255,214,150,.20),transparent);clip-path:polygon(42% 0,58% 0,100% 100%,0 100%);filter:blur(6px);pointer-events:none;transition:left .5s}
+.banner{position:absolute;top:0;left:0;right:0;z-index:30;background:#f59e0b;color:#171207;font-weight:700;font-size:12.5px;text-align:center;padding:7px 12px}
+.topbar{position:absolute;top:34px;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:16px 24px;z-index:20;pointer-events:none}
+.topbar>*{pointer-events:auto}
+.sig{font-family:Georgia,serif;font-style:italic;font-size:26px;line-height:1;text-shadow:0 2px 14px #000}
+.sig small{display:block;font-family:Inter,system-ui,sans-serif;font-style:normal;font-size:10px;letter-spacing:.2em;color:var(--mut);margin-top:5px;text-transform:uppercase}
+.topright{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.mode{border:1px solid #6b5a8a;background:rgba(20,16,30,.78);border-radius:999px;padding:7px 16px;font-size:11.5px;letter-spacing:.16em;color:#e8dcc0;white-space:nowrap}
+.roleswitch{display:flex;background:rgba(14,11,22,.86);border:1px solid var(--line);border-radius:999px;padding:4px;backdrop-filter:blur(8px)}
+.roleswitch button{background:none;border:0;color:#cfc6b4;font-size:12.5px;font-weight:600;padding:7px 14px;border-radius:999px}
+.roleswitch button.on{background:linear-gradient(90deg,#0f766e,#6d28d9);color:#fff}
+.eschint{font-size:11.5px;color:var(--mut);background:rgba(14,11,22,.7);border:1px solid var(--line);border-radius:999px;padding:5px 12px}
+.wallwrap{position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:pan-y}
+.wallwrap.dragging{cursor:grabbing}
+.wall{position:absolute;top:0;bottom:0;left:0;display:flex;align-items:center;gap:56px;padding:0 9vw;will-change:transform}
+.slot{flex:0 0 auto;text-align:center}
+.frame{background:#111;border:7px solid #b08a3e;outline:2px solid #5e4718;box-shadow:0 26px 54px rgba(0,0,0,.72),0 0 64px rgba(255,200,120,.13);position:relative;cursor:pointer;transition:transform .25s}
+.frame:hover{transform:translateY(-4px)}
+.frame img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
+.frame.big{width:min(430px,52vw);aspect-ratio:4/3.55}
+.frame.med{width:min(330px,44vw);aspect-ratio:4/3.4}
+.empty{border:2px dashed var(--gold2);background:rgba(30,24,40,.55);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#d8c9a3;box-shadow:none;outline:none}
+.empty:hover{border-color:var(--gold);color:#f0e2bc}
+.plus{width:50px;height:50px;border:1px solid var(--gold);border-radius:50%;display:grid;place-items:center;font-size:28px;font-weight:300}
+.empty span{font-size:12.5px;letter-spacing:.08em;padding:0 14px;line-height:1.5}
+.chip{position:absolute;left:9px;bottom:9px;font-size:10px;font-weight:700;letter-spacing:.1em;padding:4px 11px;border-radius:999px;background:rgba(8,8,14,.85);border:1px solid;text-transform:uppercase;pointer-events:none}
+.chip.ok{color:var(--ok);border-color:#2c7a5f}.chip.rev{color:var(--warn);border-color:#8a6d2c}.chip.draft{color:#c9c2d8;border-color:#5a5470}.chip.rej{color:var(--bad);border-color:#7a2c2c}.chip.sold{left:auto;right:9px;color:#fff;border-color:var(--gold);background:rgba(90,64,10,.88)}
+.plaque{margin-top:14px;max-width:430px}
+.plaque b{font-family:Georgia,serif;font-weight:500;font-size:19px}
+.plaque span{display:block;font-size:10.5px;color:var(--mut);letter-spacing:.14em;margin-top:3px;text-transform:uppercase}
+.navarrow{position:absolute;top:50%;transform:translateY(-50%);z-index:15;width:46px;height:46px;border-radius:50%;border:1px solid var(--line);background:rgba(14,11,22,.82);color:var(--ink);font-size:20px;backdrop-filter:blur(8px)}
+.navarrow:hover{border-color:var(--gold)}#prevBtn{left:16px}#nextBtn{right:16px}
+.dock{position:absolute;left:50%;transform:translateX(-50%);bottom:24px;z-index:25;display:flex;gap:5px;background:rgba(14,11,22,.88);border:1px solid var(--line);border-radius:999px;padding:7px;backdrop-filter:blur(12px);box-shadow:0 18px 44px rgba(0,0,0,.6)}
+.dock button{background:none;border:0;color:#cfc6b4;font-size:13.5px;font-weight:600;padding:10px 18px;border-radius:999px;white-space:nowrap}
+.dock button.on{background:linear-gradient(90deg,#0f766e,#6d28d9);color:#fff}
+.badge{background:var(--gold);color:#171207;border-radius:999px;padding:0 7px;font-size:11px;font-weight:800;margin-left:5px}
+.toast{position:absolute;left:50%;transform:translateX(-50%);bottom:96px;z-index:26;background:rgba(16,26,22,.94);border:1px solid #2c7a5f;color:#d9f7ea;border-radius:14px;padding:12px 18px;font-size:14px;max-width:min(560px,92vw);text-align:center;box-shadow:0 18px 44px rgba(0,0,0,.6)}
+.scrim{position:fixed;inset:0;background:rgba(4,3,8,.64);backdrop-filter:blur(3px);z-index:40}
+.popup{position:fixed;z-index:41;left:50%;top:50%;transform:translate(-50%,-50%);width:min(900px,94vw);max-height:calc(100dvh - 56px);overflow:auto;background:linear-gradient(160deg,#1d1729,#100d18);border:1px solid #6b5a8a;border-radius:20px;box-shadow:0 40px 100px rgba(0,0,0,.85)}
+.popup .cols{display:flex}.popup .artcol{width:43%;padding:28px;background:radial-gradient(ellipse at 50% 0%,rgba(255,214,150,.17),transparent 66%);text-align:center}
+.popup .artcol .frame{width:100%;aspect-ratio:4/3.8;cursor:default}.popup .artcol .frame:hover{transform:none}
+.popup .formcol{flex:1;padding:28px 30px;min-width:0}
+.eyebrow{font-size:10px;letter-spacing:.24em;color:var(--gold);text-transform:uppercase;font-weight:700}
+h2{font-family:Georgia,serif;font-weight:500;font-size:28px;margin:7px 0 5px;line-height:1.15}
+.sub{color:var(--mut);font-size:14px;line-height:1.55}
+.close{position:sticky;float:right;top:14px;right:14px;z-index:5;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:rgba(14,11,22,.92);color:var(--ink);font-size:18px;line-height:1}
+label.fl{display:block;font-size:10.5px;letter-spacing:.16em;color:var(--mut);text-transform:uppercase;margin:15px 0 6px;font-weight:700}
+input[type=text],input[type=number],select,textarea{width:100%;background:#0b0b14;color:var(--ink);border:1px solid #3a3a55;border-radius:11px;padding:11px 12px;font-size:15px}
+textarea{resize:vertical;min-height:74px}
+.frow{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.btn{display:block;width:100%;border:0;border-radius:999px;padding:14px 20px;font-size:15px;font-weight:700;margin-top:18px;background:linear-gradient(90deg,#0f766e,#6d28d9);color:#fff}
+.btn.ghost{background:none;border:1px solid var(--line);color:var(--ink)}
+.btn.gold{background:linear-gradient(90deg,#8a6d2c,#c9a959);color:#171207}
+.btn.danger{background:none;border:1px solid #7a2c2c;color:var(--bad)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btnrow{display:flex;gap:10px;flex-wrap:wrap}.btnrow .btn{flex:1;width:auto}
+.seg{display:flex;gap:7px;flex-wrap:wrap;margin-top:6px}
+.seg button{background:#0b0b14;border:1px solid #3a3a55;color:var(--mut);border-radius:999px;padding:9px 15px;font-size:13.5px;font-weight:600}
+.seg button.on{border-color:var(--gold);color:#f0e2bc;background:rgba(201,169,89,.12)}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}
+.action{background:rgba(11,11,20,.65);border:1px solid #3a3a55;border-radius:14px;padding:15px;text-align:left;color:var(--ink)}
+.action b{display:block;font-size:15px;margin-bottom:5px}.action span{font-size:12.5px;color:var(--mut);line-height:1.45;display:block}
+.action.hl{border-color:var(--gold2)}.action:disabled{opacity:.5;cursor:not-allowed}
+.note{font-size:12.5px;color:var(--mut);line-height:1.55;margin-top:14px}
+.statusbox{background:#0b0b14;border:1px solid #2a2a3d;border-radius:12px;padding:12px 14px;font-size:13.5px;margin-top:14px;word-break:break-word;line-height:1.55}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--bad)}
+pre{white-space:pre-wrap;word-break:break-word;background:#0b0b14;border:1px solid #2a2a3d;border-radius:12px;padding:14px;max-height:300px;overflow:auto;font-size:12.5px;margin-top:12px;line-height:1.5}
+.splitbar{display:flex;height:24px;border-radius:8px;overflow:hidden;margin:12px 0 8px}.splitbar i{display:block}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px}.dot{width:11px;height:11px;border-radius:50%;display:inline-block;margin-right:5px}
+.check{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;color:var(--mut);line-height:1.5;margin-top:16px;cursor:pointer}
+.check input{width:19px;height:19px;flex:0 0 auto;margin-top:1px;accent-color:#6d28d9}
+.sheet{position:fixed;z-index:35;left:50%;transform:translateX(-50%);bottom:92px;width:min(920px,94vw);max-height:calc(100dvh - 210px);overflow:auto;background:linear-gradient(160deg,rgba(29,23,41,.97),rgba(16,13,24,.97));border:1px solid #6b5a8a;border-radius:20px;box-shadow:0 40px 100px rgba(0,0,0,.8);padding:24px 26px;backdrop-filter:blur(10px)}
+.req{display:flex;gap:16px;align-items:center;background:rgba(11,11,20,.6);border:1px solid #3a3a55;border-radius:15px;padding:14px 16px;margin-top:12px;text-align:left;width:100%;color:var(--ink)}
+.req img{width:74px;height:58px;object-fit:cover;border:3px solid #b08a3e;flex:0 0 auto}
+.req .grow{flex:1;min-width:0}.req b{font-family:Georgia,serif;font-weight:500;font-size:17px}
+.req span{display:block;font-size:12.5px;color:var(--mut);margin-top:2px;line-height:1.45}
+.pill{font-size:10px;font-weight:800;letter-spacing:.1em;padding:4px 11px;border-radius:999px;border:1px solid;text-transform:uppercase;white-space:nowrap}
+.pill.ok{color:var(--ok);border-color:#2c7a5f}.pill.rev{color:var(--warn);border-color:#8a6d2c}.pill.draft{color:#c9c2d8;border-color:#5a5470}.pill.rej{color:var(--bad);border-color:#7a2c2c}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:20px;margin-top:18px}
+.gcard{text-align:left;background:none;border:0;color:var(--ink);padding:0}
+.gcard .frame{width:100%;aspect-ratio:4/3.2}
+.gcard b{font-family:Georgia,serif;font-weight:500;font-size:16.5px;display:block;margin-top:11px}
+.gcard span{font-size:11px;color:var(--mut);letter-spacing:.1em;text-transform:uppercase}
+.confirm{text-align:center;padding:38px 34px;max-width:520px}
+.confirm .tick{width:64px;height:64px;border:1px solid var(--gold);border-radius:50%;display:grid;place-items:center;font-size:28px;margin:0 auto 18px;color:var(--gold)}
+.avatar{width:86px;height:86px;border-radius:50%;object-fit:cover;border:3px solid #b08a3e}
+.hidden{display:none!important}
+@media(max-width:700px){
+ .banner{font-size:11px;padding:6px 8px}
+ .topbar{top:30px;padding:12px 14px}.sig{font-size:21px}.mode{font-size:10px;padding:6px 11px}
+ .eschint{display:none}.roleswitch button{padding:6px 11px;font-size:12px}
+ .wall{gap:30px;padding:0 7vw}
+ .frame.big{width:min(300px,72vw)}.frame.med{width:min(258px,64vw)}
+ .navarrow{display:none}
+ .dock{bottom:calc(14px + env(safe-area-inset-bottom));max-width:96vw;overflow-x:auto}
+ .dock button{padding:10px 13px;font-size:13px}
+ .popup{top:auto;bottom:0;left:0;transform:none;width:100vw;max-height:calc(100dvh - 44px);border-radius:22px 22px 0 0}
+ .popup .cols{flex-direction:column}.popup .artcol{width:100%;padding:20px 20px 4px}.popup .formcol{padding:18px 20px 28px}
+ .sheet{bottom:calc(78px + env(safe-area-inset-bottom));max-height:calc(100dvh - 180px);padding:20px 16px}
+ .actions{grid-template-columns:1fr 1fr}.frow{grid-template-columns:1fr 1fr}
+ h2{font-size:24px}.toast{bottom:calc(82px + env(safe-area-inset-bottom))}
+}
 </style></head><body>
-<div class="banner">TESTNET PREVIEW — Sin dinero real · No es producción · Regalías 6% artista + 1% Vanguardiart (split 93/6/1)</div>
-<main class="wrap">
-<p><b>Vanguardiart</b> <small>by Naiam Studio</small></p>
-<h1>NFT opcional, obra por obra</h1>
-<p class="sub">Preview <b>funcional</b>: elegí una obra, generá su contrato, aceptalo, conectá wallet testnet y probá mint → listing → compra. La factory ya está desplegada y verificada en <b>Avalanche Fuji</b> y en <b>Base Sepolia</b>, así que el mint es real en testnet en ambas redes.</p>
-<div class="steps"><span>1 Ficha</span><span>2 Modelo</span><span>3 Contrato + aceptación</span><span>4 Wallet</span><span>5 Mint</span><span>6 Listing / compra</span><span>7 Split 93/6/1</span></div>
-
-<section class="card"><h2>1 · Obras (datos de prueba)</h2><div class="grid" id="arts"></div>
-<div id="ficha" class="status" aria-live="polite"></div></section>
-
-<section class="card"><h2>2 · Modelo y generador de contrato</h2>
-<div class="row"><div><label>Modelo NFT</label><select id="model">
-<option value="none">Sin NFT (sin insignia, sin hueco)</option>
-<option value="certificate" selected>Certificado de obra física</option>
-<option value="license">Licencia de obra digital</option>
-<option value="deferred">Mint diferido</option></select></div>
-<div><label>Plantilla versionada</label><select id="tpl"><option>v1.0-testnet</option><option>v0.9-testnet</option></select></div></div>
-<div class="row"><div><label>Artista</label><input id="artist" value="Iván Faleschini (prueba)"></div>
-<div><label>Obra</label><input id="title" value="El guardián de las tormentas"></div></div>
-<div class="row"><div><label>Técnica / dimensiones / año</label><input id="tech" value="Óleo sobre lienzo · 100×80 cm · 2026"></div>
-<div><label>Precio testnet</label><input id="price" type="number" step="0.001" value="0.25"></div></div>
-<div class="row"><div><label>Entrega (física) o alcance de licencia (digital)</label><input id="scope" value="Entrega documentada al comprador / licencia de exhibición al holder"></div>
-<div><label>Wallet del artista (se completa al conectar)</label><input id="artistWallet" placeholder="0x…"></div></div>
-<div class="row"><div><label>¿Incluye obra física?</label><select id="phys"><option>Sí, con entrega documentada</option><option>No</option></select></div>
-<div><label>¿Transfiere copyright?</label><select id="copy"><option>No</option><option>Sí, expresamente</option></select></div></div>
-<button id="gen">Generar contrato + hash SHA-256</button>
-<button class="secondary" id="dl" disabled>Descargar contrato (.txt)</button>
-<button class="secondary" onclick="window.print()">Imprimir / guardar PDF</button>
-<pre id="contract">Todavía no generado.</pre>
-<p class="status" id="hashBox">Hash: —</p>
-<label style="display:block;margin:12px 0"><input type="checkbox" id="accept" style="width:auto"> Acepto los términos (clickwrap). Sin aceptación registrada no hay mint. Entiendo que ERC-2981 señala regalías pero no las impone fuera de canales que las respetan, y que transferir el token no transfiere obra física ni copyright salvo pacto expreso.</label>
-<button id="signAccept" disabled>Registrar aceptación (firma wallet si está conectada)</button>
-<div id="acceptLog" class="status">Aceptaciones locales: ninguna.</div></section>
-
-<section class="card"><h2>3 · Wallet testnet</h2>
-<div class="row"><div><label>Red</label><select id="chain">
-<option value="baseSepolia">Base Sepolia (84532) — Reservoir testnet disponible</option>
-<option value="avalancheFuji" selected>Avalanche Fuji (43113) — Reservoir no lista Fuji; Seaport directo</option>
-</select></div><div><label>Estado</label><div class="status" id="walletStatus">Sin conectar. Necesitás una wallet EIP-1193 (ej. MetaMask) con fondos testnet.</div></div></div>
-<button id="connect">Conectar wallet</button><button class="secondary" id="switchChain">Cambiar / agregar red testnet</button>
-<p><small>Seaport 1.6: 0x0000000000000068F116a894984e2DB1123eB395 · OpenSea cerró su testnet: esta preview <b>no</b> promete aparición en OpenSea. Reservoir Base Sepolia: https://api-base-sepolia.reservoir.tools</small></p>
-<button class="secondary" id="reservoirCheck">Probar Reservoir Base Sepolia (lectura pública)</button><span id="reservoirOut"></span></section>
-
-<section class="card"><h2>4 · Configuración de contratos (parametrizada)</h2>
-<p class="sub">Factory del SDK (ERC-721 + ERC-2981, splitter inmutable 6:1, 700 bps) desplegada en ambas redes y verificada en <a href="https://testnet.snowtrace.io/address/0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B#code" target="_blank" rel="noopener">Snowtrace</a> (Fuji) y <a href="https://base-sepolia.blockscout.com/address/0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B?tab=contract" target="_blank" rel="noopener">Blockscout</a> (Base Sepolia), misma dirección en las dos. Podés sobreescribir con <code>?factoryBase=0x…&amp;factoryFuji=0x…&amp;platform=0x…</code></p>
-<div class="row"><div><label>Factory Base Sepolia</label><input id="factoryBase" value="0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B"></div>
-<div><label>Factory Fuji</label><input id="factoryFuji" value="0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B"></div></div>
-<div class="row"><div><label>Recipient plataforma (1%)</label><input id="platform" value="0xe3a21623c5ADC02D184996a7E0ee17d1d0799645"></div>
-<div><label>Colección ya desplegada (opcional, para mint directo)</label><input id="collection" placeholder="0x…"></div></div>
-<button class="secondary" id="saveCfg">Guardar config en este navegador</button><span id="cfgOut"></span></section>
-
-<section class="card"><h2>5 · Mint</h2>
-<p class="sub">Con factory + wallet + aceptación: despliega colección del artista (<code>deployCollection</code>, 700 bps, pesos 6/1) y mintea con hash de obra, hash legal, versión y modelo. Sin factory: mint <b>DEMO LOCAL</b>.</p>
-<button id="mint">Mintear (testnet real si hay factory; si no, demo local)</button>
-<div class="status" id="mintOut">Sin mint todavía.</div></section>
-
-<section class="card"><h2>6 · Listing, compra y split visible</h2>
-<div class="row"><div><label>Precio de reventa (ETH/AVAX testnet)</label><input id="salePrice" type="number" step="0.001" value="0.25"></div>
-<div><label>Canal</label><select id="channel"><option>Reservoir / Seaport — Base Sepolia</option><option selected>Seaport directo — Fuji</option><option>Demo local</option></select></div></div>
-<div class="splitbar"><i style="width:93%;background:#4a4368"></i><i style="width:6%;background:var(--gold)"></i><i style="width:1%;background:var(--mint)"></i></div>
-<div class="legend"><span><span class="dot" style="background:#4a4368"></span>Vendedor <b>93%</b> <span id="amtSeller"></span></span>
-<span><span class="dot" style="background:var(--gold)"></span>Artista <b>6%</b> <span id="amtArtist"></span></span>
-<span><span class="dot" style="background:var(--mint)"></span>Vanguardiart <b>1%</b> <span id="amtPlatform"></span></span></div>
-<p><small>Nota honesta: en marketplaces externos puede sumarse la comisión del marketplace (ej. 1% OpenSea en mainnet ⇒ deducción total 8% sobre el vendedor). Aquí se muestra el split de regalías 93/6/1.</small></p>
-<button id="list">Crear listing</button><button id="buy" disabled>Comprar (testnet/demo según config)</button>
-<div class="status" id="tradeOut">Sin listing.</div>
-<h3>Ledger de split</h3><div class="status" id="ledger">Vacío.</div></section>
-
-<section class="card"><h2>Disclosure</h2><ul>
-<li>Curaduría centralizada, dinero descentralizado: Naiam no custodia fondos ni llaves, no mintea ni firma por terceros, sin pausa ni upgrade.</li>
-<li>Regalía contractual 6% + 1% en Argentina/Córdoba; no es droit de suite legal ni garantía en cada reventa.</li>
-<li>Plantillas de preview: deben validarse por abogado antes de mainnet. Nada de esto es dinero real.</li>
-<li>Estado guardado solo en este navegador (localStorage). No se escribe D1/KV de producción.</li></ul>
-<button class="secondary" id="reset">Borrar estado local de preview</button></section>
-</main>
+<div class="stage" id="stage">
+ <div class="banner">PREVIEW · MODO ESTUDIO + NFT TESTNET · Sin dinero real · No es producción</div>
+ <div class="floor"></div>
+ <div class="spot" style="left:12%"></div><div class="spot" style="left:44%"></div><div class="spot" style="left:76%"></div>
+ <div class="wallwrap" id="wallwrap"><div class="wall" id="wall"></div></div>
+ <button class="navarrow" id="prevBtn" aria-label="Obra anterior">‹</button>
+ <button class="navarrow" id="nextBtn" aria-label="Obra siguiente">›</button>
+ <header class="topbar">
+  <div class="sig">Vanguardiart<small id="roomLine">El despertar Ikira · Iván Faleschini</small></div>
+  <div class="topright">
+   <div class="mode" id="modePill">MODO ESTUDIO</div>
+   <div class="roleswitch" role="tablist" aria-label="Vista de la preview">
+    <button id="roleArtist" class="on">Vista artista</button>
+    <button id="rolePlatform">Vista plataforma</button>
+   </div>
+   <div class="eschint">Arrastrá para recorrer la sala · Esc cierra los popups</div>
+  </div>
+ </header>
+ <nav class="dock" id="dock">
+  <button data-view="room" class="on">Sala</button>
+  <button data-view="works">Obras</button>
+  <button data-view="requests">Solicitudes<span class="badge hidden" id="reqBadge"></span></button>
+  <button id="shareBtn">Compartir</button>
+  <button id="exitBtn">Salir</button>
+ </nav>
+ <div class="toast hidden" id="toast" role="status"></div>
+ <section class="sheet hidden" id="sheet"></section>
+</div>
+<div id="overlay"></div>
 <script>
+"use strict";
 const $=id=>document.getElementById(id);
-const CHAINS={baseSepolia:{id:84532,hex:'0x14a34',name:'Base Sepolia',rpc:'https://sepolia.base.org',explorer:'https://sepolia.basescan.org',sym:'ETH'},
-avalancheFuji:{id:43113,hex:'0xa869',name:'Avalanche Fuji C-Chain',rpc:'https://api.avax-test.network/ext/bc/C/rpc',explorer:'https://explorer-test.avax.network/c-chain',sym:'AVAX'}};
-const ARTS=[
- {t:'Obra sin NFT',a:'Artista de prueba A',state:'none',icon:'🖼️',desc:'Se expone y vende sin NFT. La ficha no muestra insignia ni hueco.'},
- {t:'El guardián de las tormentas',a:'Iván Faleschini · Sala El despertar Ikira',state:'certificate',icon:'🏛️',desc:'Obra física de la sala El despertar Ikira + NFT-certificado de autenticidad/procedencia.'},
- {t:'Obra digital (prueba)',a:'Artista de prueba B',state:'license',icon:'✨',desc:'Obra digital + NFT-licencia al holder.'},
- {t:'Mint diferido (prueba)',a:'Artista de prueba C',state:'deferred',icon:'⏳',desc:'NFT previsto, todavía no minteado.'}];
-const BADGE={certificate:'NFT · Certificado físico',license:'NFT · Licencia digital',deferred:'NFT · Mint diferido'};
-let sel=1, account=null, contractText='', contractHash='', minted=null, listing=null;
-function renderArts(){$('arts').innerHTML=ARTS.map((x,i)=>`<article class="card art" tabindex="0" aria-selected="${i===sel}" data-i="${i}"><div class="thumb">${x.icon}</div><h3>${x.t}</h3><p>${x.a}</p>${BADGE[x.state]?`<span class="badge">${BADGE[x.state]}</span>`:''}<p><small>${x.desc}</small></p></article>`).join('');
- document.querySelectorAll('.art').forEach(el=>el.onclick=()=>{sel=+el.dataset.i;$('model').value=ARTS[sel].state;$('title').value=ARTS[sel].t;$('artist').value=ARTS[sel].a;renderArts();});
- const x=ARTS[sel];$('ficha').innerHTML=`<b>Ficha:</b> ${x.t} — ${x.a}<br>${BADGE[x.state]?`<span class="badge">${BADGE[x.state]}</span> Regalía reventa: <b>6% artista · 1% Vanguardiart</b>`:'Sin NFT: sin insignia, sin placeholder, sin hueco.'}<br><small>${x.desc}</small>`;}
-renderArts();
-async function sha256(s){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return '0x'+[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');}
-$('gen').onclick=async()=>{const m=$('model').value;
- contractText=`VANGUARDIART — CONTRATO DE PREVIEW TESTNET (plantilla ${$('tpl').value}, pendiente validación legal)\n\nArtista: ${$('artist').value}\nWallet artista: ${$('artistWallet').value||'(sin conectar)'}\nObra: ${$('title').value}\nDatos: ${$('tech').value}\nModelo: ${m==='certificate'?'Certificado de obra física':m==='license'?'Licencia de obra digital':m==='deferred'?'Mint diferido':'Sin NFT'}\nPrecio testnet: ${$('price').value}\nEntrega/licencia: ${$('scope').value}\nIncluye obra física: ${$('phys').value}\nTransfiere copyright: ${$('copy').value}\nRegalías reventa: 6% artista + 1% Vanguardiart (700 bps al splitter, pesos 6:1; split de venta 93/6/1).\nERC-2981 señala regalías, no las impone fuera de canales que las respetan.\nTransferir el token no transfiere obra física ni copyright salvo pacto expreso.\nNaiam no custodia fondos ni llaves; el artista mintea y firma desde su wallet.\nFecha: ${new Date().toISOString()}`;
- contractHash=await sha256(contractText);$('contract').textContent=contractText;
- $('hashBox').innerHTML=`Hash SHA-256 del contrato: <b>${contractHash}</b> · Plantilla ${$('tpl').value}`;$('dl').disabled=false;$('signAccept').disabled=!$('accept').checked;};
-$('accept').onchange=()=>$('signAccept').disabled=!($('accept').checked&&contractHash);
-$('dl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([contractText+'\n\nHash: '+contractHash],{type:'text/plain'}));a.download='vanguardiart-contrato-preview.txt';a.click();};
-function logAccept(entry){const k='vg-nft-acceptances';const arr=JSON.parse(localStorage.getItem(k)||'[]');arr.push(entry);localStorage.setItem(k,JSON.stringify(arr));renderAccept();}
-function renderAccept(){const arr=JSON.parse(localStorage.getItem('vg-nft-acceptances')||'[]');$('acceptLog').innerHTML=arr.length?arr.map(e=>`✅ ${e.at} · ${e.model} · hash ${e.hash.slice(0,18)}… · ${e.signature?'firma wallet '+e.signature.slice(0,18)+'…':'aceptación local (sin wallet)'}`).join('<br>'):'Aceptaciones locales: ninguna.';}
-renderAccept();
-$('signAccept').onclick=async()=>{if(!contractHash)return alert('Generá el contrato primero.');
- let sig=null;if(account&&window.ethereum){try{sig=await window.ethereum.request({method:'personal_sign',params:[`Acepto contrato Vanguardiart preview ${$('tpl').value} hash ${contractHash}`,account]});}catch(e){return alert('Firma rechazada: '+e.message);}}
- logAccept({at:new Date().toISOString(),model:$('model').value,hash:contractHash,account,signature:sig});};
-async function refreshWallet(){if(!window.ethereum)return;$('walletStatus').textContent='Wallet detectada. Conectá para ver cuenta/red/saldo.';}
-refreshWallet();
-$('connect').onclick=async()=>{if(!window.ethereum)return $('walletStatus').innerHTML='<span class="err">No se detectó wallet EIP-1193 en este navegador. Instalá MetaMask o abrí en el navegador de tu wallet. El resto del flujo demo local sigue disponible.</span>';
- try{const acc=await window.ethereum.request({method:'eth_requestAccounts'});account=acc[0];$('artistWallet').value=account;
-  const cid=parseInt(await window.ethereum.request({method:'eth_chainId'}),16);
-  const bal=await window.ethereum.request({method:'eth_getBalance',params:[account,'latest']});
-  $('walletStatus').innerHTML=`Conectada: <b>${account}</b><br>Chain ID: ${cid} ${cid===CHAINS[$('chain').value].id?'<span class="ok">(red elegida ✓)</span>':'<span class="warn">(distinta de la elegida: usá Cambiar red)</span>'}<br>Saldo: ${(parseInt(bal,16)/1e18).toFixed(6)} (unidad nativa testnet)`;
- }catch(e){$('walletStatus').innerHTML='<span class="err">Conexión rechazada: '+e.message+'</span>';}};
-$('switchChain').onclick=async()=>{if(!window.ethereum)return alert('Sin wallet detectada.');const c=CHAINS[$('chain').value];
- try{await window.ethereum.request({method:'wallet_switchEthereumChain',params:[{chainId:c.hex}]});}
- catch(e){if(e.code===4902){await window.ethereum.request({method:'wallet_addEthereumChain',params:[{chainId:c.hex,chainName:c.name,rpcUrls:[c.rpc],blockExplorerUrls:[c.explorer],nativeCurrency:{name:c.sym,symbol:c.sym,decimals:18}}]});}else alert(e.message);}
- if(account)$('connect').click();};
-$('reservoirCheck').onclick=async()=>{$('reservoirOut').textContent=' Consultando…';
- try{const r=await fetch('https://api-base-sepolia.reservoir.tools/collections/v7?limit=1');$('reservoirOut').innerHTML=` Reservoir Base Sepolia respondió HTTP ${r.status} (lectura pública, sin API key puede limitar).`;}
- catch(e){$('reservoirOut').textContent=' No se pudo consultar Reservoir desde el navegador (CORS/red): '+e.message;}};
-// config
-const qs=new URLSearchParams(location.search);
-for(const [id,key] of [['factoryBase','factoryBase'],['factoryFuji','factoryFuji'],['platform','platform'],['collection','collection']]){
- const DEFAULTS={factoryBase:'0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B',factoryFuji:'0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B',platform:'0xe3a21623c5ADC02D184996a7E0ee17d1d0799645'};
- $(id).value=qs.get(key)||localStorage.getItem('vg-'+id)||DEFAULTS[id]||'';}
-$('saveCfg').onclick=()=>{for(const id of ['factoryBase','factoryFuji','platform','collection'])localStorage.setItem('vg-'+id,$(id).value.trim());$('cfgOut').textContent=' Guardada localmente.';};
-function accepted(){return JSON.parse(localStorage.getItem('vg-nft-acceptances')||'[]').some(e=>e.hash===contractHash);}
-const FACTORY_ABI=['function deployCollection(string,string,address,uint256,uint256,uint96,string) returns (address,address)','event CollectionCreated(address indexed artist,address indexed collection,address indexed splitter,address platform,uint96 royaltyBps,uint256 artistWeight,uint256 platformWeight)'];
-const COLLECTION_ABI=['function mint(address,string,bytes32,bytes32,string,uint8) returns (uint256)'];
-$('mint').onclick=async()=>{const m=$('model').value;
- if(m==='none')return $('mintOut').innerHTML='Esta obra es <b>sin NFT</b>: no se mintea nada y la ficha queda sin insignia.';
- if(m==='deferred')return $('mintOut').innerHTML='<b>Mint diferido:</b> queda registrado el estado, sin mint ahora. Cambiá el modelo a certificado/licencia para probar el mint.';
- if(!contractHash||!accepted())return $('mintOut').innerHTML='<span class="warn">Falta generar contrato y registrar aceptación. Sin aceptación no hay mint.</span>';
- const chainKey=$('chain').value,factory=$(chainKey==='baseSepolia'?'factoryBase':'factoryFuji').value.trim(),platform=$('platform').value.trim();
- const artworkHash=await sha256($('title').value+$('tech').value);
- if(factory&&account&&window.ethereum&&window.ethers){
-   if(!platform)return $('mintOut').innerHTML='<span class="err">Falta recipient plataforma (1%).</span>';
-   try{$('mintOut').textContent='Enviando transacciones testnet reales… confirmá en tu wallet.';
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const STORE_KEY="vg-studio-preview-v1";
+const CHAINS={baseSepolia:{id:84532,hex:"0x14a34",name:"Base Sepolia",rpc:"https://sepolia.base.org",explorer:"https://sepolia.basescan.org",sym:"ETH"},
+avalancheFuji:{id:43113,hex:"0xa869",name:"Avalanche Fuji C-Chain",rpc:"https://api.avax-test.network/ext/bc/C/rpc",explorer:"https://testnet.snowtrace.io",sym:"AVAX"}};
+const FACTORY="0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B";
+const PLATFORM_RECIPIENT="0xe3a21623c5ADC02D184996a7E0ee17d1d0799645";
+function seed(){return {
+ room:{title:"El despertar Ikira",artist:"Iván Faleschini",bio:"Pintura sobre papel y lienzo. Una sala sobre tormentas, mareas y guardianes.",photo:"assets/ivan-photo.jpg",pending:null},
+ artworks:[
+  {id:"marea",title:"Marea de pensamientos",technique:"Óleo y acuarela sobre papel",year:"2026",desc:"La marea como pensamiento que vuelve.",price:"USD 900",img:"assets/marea-de-pensamientos.jpg",status:"published",sold:false,nftIntent:"none",nft:null,note:""},
+  {id:"guardian",title:"El guardián de las tormentas",technique:"Pintura sobre papel",year:"2026",desc:"El guardián que mira la tormenta de frente.",price:"USD 1.200",img:"assets/el-guardian-de-las-tormentas.jpg",status:"published",sold:false,nftIntent:"certificate",nft:null,note:""},
+  {id:"ecos",title:"Ecos de la invasión",technique:"Técnica mixta sobre papel",year:"2026",desc:"Borrador de ficha, todavía sin enviar.",price:"",img:"assets/ecos-de-la-invasion.jpg",status:"draft",sold:false,nftIntent:"none",nft:null,note:""},
+  {id:"despertar",title:"El despertar de la tormenta",technique:"Técnica mixta sobre papel",year:"2026",desc:"La tormenta despierta sobre el bosque.",price:"USD 850",img:"assets/el-despertar-de-la-tormenta.jpg",status:"review",sold:false,nftIntent:"certificate",nft:null,note:""}
+ ],
+ requests:[
+  {id:"req-seed-edit",type:"artwork-edit",artworkId:"guardian",status:"review",at:Date.now()-86400000,note:"",
+   payload:{title:"El guardián de las tormentas",technique:"Pintura sobre papel",year:"2026",desc:"El guardián que mira la tormenta de frente.",price:"USD 1.350",img:"assets/el-guardian-de-las-tormentas.jpg",nftIntent:"certificate"}},
+  {id:"req-seed-new",type:"artwork-new",artworkId:"despertar",status:"review",at:Date.now()-3600000,note:"",payload:null}
+ ]};}
+let state;
+try{state=JSON.parse(localStorage.getItem(STORE_KEY))||seed();}catch(e){state=seed();}
+if(!state.artworks)state=seed();
+let role="artist", view="room", panX=0, account=null;
+function save(){try{localStorage.setItem(STORE_KEY,JSON.stringify(state));}catch(e){toast("La imagen es muy pesada para guardar en este navegador. Probá con una más liviana.");}}
+function artwork(id){return state.artworks.find(a=>a.id===id);}
+function pendingFor(id){return state.requests.find(r=>r.artworkId===id&&r.status==="review");}
+function chipFor(a){
+ if(a.status==="published"&&pendingFor(a.id))return["Cambio en revisión","rev"];
+ if(a.status==="published")return["Publicada","ok"];
+ if(a.status==="review")return["En revisión","rev"];
+ if(a.status==="rejected")return["Rechazada","rej"];
+ return["Borrador","draft"];}
+function toast(msg){const t=$("toast");t.textContent=msg;t.classList.remove("hidden");clearTimeout(t._h);t._h=setTimeout(()=>t.classList.add("hidden"),5200);}
+function reviewCount(){return state.requests.filter(r=>r.status==="review").length;}
+function renderBadge(){const n=role==="platform"?reviewCount():state.requests.filter(r=>r.status!=="review"&&!r.seen).length;
+ const b=$("reqBadge");b.textContent=n;b.classList.toggle("hidden",!n);}
+/* ---------- Room wall ---------- */
+function renderRoom(){
+ $("roomLine").textContent=state.room.title+" · "+state.room.artist;
+ const slots=state.artworks.map((a,i)=>{
+  const[chip,cls]=chipFor(a);
+  return `<div class="slot"><div class="frame ${i%2?"med":"big"}" data-art="${a.id}" role="button" tabindex="0" aria-label="${esc(a.title)}">
+   <img src="${esc(a.img)}" alt="${esc(a.title)}"><span class="chip ${cls}">${chip}</span>${a.sold?'<span class="chip sold">Vendida</span>':""}</div>
+   <div class="plaque"><b>${esc(a.title)}</b><span>${esc(a.technique||"Tocá para editar")}</span></div></div>`;}).join("");
+ const empty=role==="artist"?`<div class="slot"><div class="frame med empty" id="emptyFrame" role="button" tabindex="0" aria-label="Agregar obra en este marco">
+   <div class="plus">+</div><span>Agregar obra<br>en este marco</span></div>
+   <div class="plaque"><b>Marco libre</b><span>Tu próxima obra</span></div></div>`:"";
+ $("wall").innerHTML=slots+empty;
+ document.querySelectorAll("[data-art]").forEach(el=>{
+  el.addEventListener("click",()=>{if(!dragMoved)openArtwork(el.dataset.art);});
+  el.addEventListener("keydown",e=>{if(e.key==="Enter")openArtwork(el.dataset.art);});});
+ const ef=$("emptyFrame");
+ if(ef){ef.addEventListener("click",()=>{if(!dragMoved)openCreate();});
+  ef.addEventListener("keydown",e=>{if(e.key==="Enter")openCreate();});}
+ clampPan();applyPan();renderBadge();}
+function wallWidth(){return $("wall").scrollWidth;}
+function clampPan(){const max=0,min=Math.min(0,innerWidth-wallWidth());panX=Math.max(min,Math.min(max,panX));}
+function applyPan(){$("wall").style.transform=`translateX(${panX}px)`;}
+let dragging=false,dragMoved=false,dragStartX=0,panStart=0;
+const wrap=$("wallwrap");
+wrap.addEventListener("pointerdown",e=>{if(view!=="room")return;dragging=true;dragMoved=false;dragStartX=e.clientX;panStart=panX;});
+wrap.addEventListener("pointermove",e=>{if(!dragging)return;const dx=e.clientX-dragStartX;
+ if(Math.abs(dx)>7&&!dragMoved){dragMoved=true;wrap.classList.add("dragging");
+  try{wrap.setPointerCapture(e.pointerId);}catch(_){}}
+ if(dragMoved){panX=panStart+dx;clampPan();applyPan();}});
+["pointerup","pointercancel"].forEach(ev=>wrap.addEventListener(ev,()=>{dragging=false;wrap.classList.remove("dragging");
+ setTimeout(()=>dragMoved=false,60);}));
+wrap.addEventListener("wheel",e=>{if(view!=="room")return;panX-=Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY;clampPan();applyPan();},{passive:true});
+$("prevBtn").onclick=()=>{panX+=380;clampPan();applyPan();};
+$("nextBtn").onclick=()=>{panX-=380;clampPan();applyPan();};
+addEventListener("resize",()=>{clampPan();applyPan();});
+/* ---------- Overlay helpers ---------- */
+function openOverlay(html){$("overlay").innerHTML=`<div class="scrim" id="scrim"></div><div class="popup" role="dialog" aria-modal="true">
+ <button class="close" id="closeBtn" aria-label="Cerrar">✕</button>${html}</div>`;
+ $("closeBtn").onclick=closeOverlay;$("scrim").onclick=closeOverlay;}
+function closeOverlay(){$("overlay").innerHTML="";}
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeOverlay();if(view!=="room")setView("room");}});
+function confirmSent(title,body){
+ openOverlay(`<div class="confirm"><div class="tick">✓</div><div class="eyebrow">Solicitud enviada</div>
+ <h2>${esc(title)}</h2><p class="sub">${body}</p>
+ <button class="btn" onclick="closeOverlay()">Ver mi sala</button>
+ <button class="btn ghost" id="goReq">Ver en Solicitudes</button></div>`);
+ $("goReq").onclick=()=>{closeOverlay();setView("requests");};}
+/* ---------- Create / edit artwork ---------- */
+let formImg="",formIntent="none";
+function intentSeg(current){return `<div class="seg" id="intentSeg">
+ ${[["none","Sin NFT"],["certificate","Certificado"],["license","Licencia"]].map(([v,l])=>
+ `<button type="button" data-intent="${v}" class="${current===v?"on":""}">${l}</button>`).join("")}</div>`;}
+function bindIntent(){document.querySelectorAll("[data-intent]").forEach(b=>b.onclick=()=>{
+ formIntent=b.dataset.intent;document.querySelectorAll("[data-intent]").forEach(x=>x.classList.toggle("on",x===b));});}
+function artworkForm(a,isNew){
+ formImg=a?a.img:"";formIntent=a?a.nftIntent||"none":"none";
+ const v=f=>esc(a?a[f]||"":"");
+ openOverlay(`<div class="cols">
+  <div class="artcol"><div class="frame" id="previewFrame">${formImg?`<img src="${esc(formImg)}" alt="Vista previa de la obra">`:'<div class="empty" style="width:100%;height:100%;display:flex"><div class="plus">+</div><span>Subí la imagen de tu obra</span></div>'}</div>
+   <div class="plaque"><b>Así se vería en tu sala</b><span>Marco dorado · luz de sala</span></div>
+   <label class="fl" for="imgFile" style="text-align:left">Imagen de la obra</label>
+   <input type="file" id="imgFile" accept="image/*" style="width:100%;color:var(--mut)">
+  </div>
+  <div class="formcol">
+   <div class="eyebrow">${isNew?"Nueva obra":"Editar ficha"}</div>
+   <h2>${isNew?"Colgá una obra nueva":esc(a.title)}</h2>
+   <p class="sub">${isNew?"Completá la ficha. Al enviar, la obra entra a revisión y se cuelga en tu sala cuando sea aprobada."
+    :"El cambio se revisa sin bajar la obra publicada. La versión actual sigue visible hasta que el cambio se apruebe."}</p>
+   <label class="fl" for="fTitle">Título</label><input type="text" id="fTitle" value="${v("title")}" placeholder="Título de la obra">
+   <div class="frow"><div><label class="fl" for="fTech">Técnica</label><input type="text" id="fTech" value="${v("technique")}" placeholder="Óleo sobre lienzo"></div>
+   <div><label class="fl" for="fYear">Año</label><input type="text" id="fYear" value="${v("year")}" placeholder="2026"></div></div>
+   <label class="fl" for="fDesc">Descripción</label><textarea id="fDesc" placeholder="Qué cuenta esta obra">${v("desc")}</textarea>
+   <div class="frow"><div><label class="fl" for="fPrice">Precio (opcional)</label><input type="text" id="fPrice" value="${v("price")}" placeholder="USD 850"></div>
+   <div><label class="fl">NFT (opcional)</label>${intentSeg(formIntent)}</div></div>
+   <button class="btn" id="sendReview">Enviar a revisión</button>
+   ${isNew?'<button class="btn ghost" id="saveDraft">Guardar como borrador</button>':""}
+   <p class="note">El NFT se puede crear recién cuando la obra esté aprobada. Regalías en reventa (6% artista, 1% plataforma).</p>
+  </div></div>`);
+ bindIntent();
+ $("imgFile").onchange=e=>{const file=e.target.files[0];if(!file)return;
+  const reader=new FileReader();reader.onload=()=>{
+   const img=new Image();img.onload=()=>{
+    const scale=Math.min(1,900/Math.max(img.width,img.height));
+    const c=document.createElement("canvas");c.width=Math.round(img.width*scale);c.height=Math.round(img.height*scale);
+    c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+    formImg=c.toDataURL("image/jpeg",.82);
+    $("previewFrame").innerHTML=`<img src="${formImg}" alt="Vista previa de la obra">`;};
+   img.src=reader.result;};reader.readAsDataURL(file);};
+ const collect=()=>({title:$("fTitle").value.trim(),technique:$("fTech").value.trim(),year:$("fYear").value.trim(),
+  desc:$("fDesc").value.trim(),price:$("fPrice").value.trim(),img:formImg,nftIntent:formIntent});
+ $("sendReview").onclick=()=>{
+  const data=collect();
+  if(!data.title)return toast("Poné un título para enviar la obra a revisión.");
+  if(isNew&&!data.img)return toast("Subí la imagen de la obra para enviarla a revisión.");
+  if(isNew){
+   const id="obra-"+Date.now();
+   state.artworks.push({id,...data,status:"review",sold:false,nft:null,note:""});
+   state.requests.unshift({id:"req-"+Date.now(),type:"artwork-new",artworkId:id,status:"review",at:Date.now(),note:"",payload:null});
+   save();renderRoom();
+   confirmSent("Tu obra entró a revisión",`«${esc(data.title)}» quedó en el marco con chip <b>EN REVISIÓN</b>, visible solo para vos y para la plataforma. Cuando sea aprobada se cuelga para el público y te avisamos acá, en Solicitudes.`);
+  }else{
+   state.requests=state.requests.filter(r=>!(r.artworkId===a.id&&r.status==="review"));
+   if(a.status==="draft"||a.status==="rejected"){Object.assign(a,data);a.status="review";a.note="";
+    state.requests.unshift({id:"req-"+Date.now(),type:"artwork-new",artworkId:a.id,status:"review",at:Date.now(),note:"",payload:null});}
+   else state.requests.unshift({id:"req-"+Date.now(),type:"artwork-edit",artworkId:a.id,status:"review",at:Date.now(),note:"",payload:data});
+   save();renderRoom();
+   confirmSent("Cambio enviado a revisión",`La ficha publicada de «${esc(a.title)}» sigue visible. El cambio se aplica cuando la plataforma lo apruebe.`);
+  }};
+ const draftBtn=$("saveDraft");
+ if(draftBtn)draftBtn.onclick=()=>{const data=collect();
+  if(!data.title)return toast("Poné un título para guardar el borrador.");
+  state.artworks.push({id:"obra-"+Date.now(),...data,img:data.img||"assets/ecos-de-la-invasion.jpg",status:"draft",sold:false,nft:null,note:""});
+  save();renderRoom();closeOverlay();toast("Borrador guardado en tu sala. Solo lo ves vos.");};}
+function openCreate(){artworkForm(null,true);}
+/* ---------- Artwork popup ---------- */
+function openArtwork(id){
+ const a=artwork(id);if(!a)return;
+ const[chip,cls]=chipFor(a);
+ const approved=a.status==="published";
+ const nftLabel=a.nft?"NFT creado":approved?"Crear NFT":"NFT al aprobarse";
+ const nftDesc=a.nft?`Token en ${a.nft.chain==="baseSepolia"?"Base Sepolia":"Avalanche Fuji"} (testnet). Regalías 6+1 en reventas.`
+  :approved?"Certificado de autenticidad o licencia, 6+1 en reventas. Obra aprobada, lista para mintear."
+  :"El NFT se habilita cuando la plataforma apruebe la obra.";
+ openOverlay(`<div class="cols">
+  <div class="artcol"><div class="frame"><img src="${esc(a.img)}" alt="${esc(a.title)}"><span class="chip ${cls}">${chip}</span>${a.sold?'<span class="chip sold">Vendida</span>':""}</div>
+   <div class="plaque"><b>${esc(a.title)}</b><span>Sala ${esc(state.room.title)}</span></div></div>
+  <div class="formcol">
+   <div class="eyebrow">Obra ${approved?"publicada":chip.toLowerCase()}</div>
+   <h2>${esc(a.title)}</h2>
+   <p class="sub">${esc(a.technique)}${a.year?" · "+esc(a.year):""}${a.price?" · "+esc(a.price):""}${approved?" · visible en tu sala y en tu link.":" · visible solo para vos y la plataforma."}</p>
+   ${a.desc?`<p class="sub" style="margin-top:8px">${esc(a.desc)}</p>`:""}
+   ${a.note?`<div class="statusbox"><b>Nota de la plataforma:</b> ${esc(a.note)}</div>`:""}
+   ${role==="artist"?`<div class="actions">
+    <button class="action" id="actEdit"><b>Editar ficha</b><span>Precio, técnica, descripción. El cambio se revisa sin bajar la obra publicada.</span></button>
+    <button class="action hl" id="actNft" ${approved?"":"disabled"}><b>${nftLabel}</b><span>${nftDesc}</span></button>
+    <button class="action" id="actShare"><b>Compartir sala</b><span>Link directo y QR por WhatsApp, Telegram e Instagram.</span></button>
+    <button class="action" id="actSold"><b>${a.sold?"Quitar vendida":"Marcar vendida"}</b><span>${a.sold?"Vuelve a estar disponible en la ficha.":"Queda en la sala con sello VENDIDA."}</span></button>
+   </div>
+   ${a.status==="draft"||a.status==="rejected"?'<button class="btn" id="actSend">Enviar a revisión</button>':""}
+   <button class="btn ghost" onclick="closeOverlay()">Volver a la sala</button>`
+   :`<p class="note">Estás en la vista plataforma. Las solicitudes pendientes se revisan desde Solicitudes, con la obra en contexto de sala.</p>
+     <button class="btn" id="actQueue">Ir a la cola de revisión</button>
+     <button class="btn ghost" onclick="closeOverlay()">Volver a la sala</button>`}
+  </div></div>`);
+ if(role==="artist"){
+  $("actEdit").onclick=()=>artworkForm(a,false);
+  $("actNft").onclick=()=>openNft(a);
+  $("actShare").onclick=openShare;
+  $("actSold").onclick=()=>{a.sold=!a.sold;save();renderRoom();openArtwork(id);
+   toast(a.sold?"Obra marcada como vendida.":"Sello de vendida retirado.");};
+  const send=$("actSend");
+  if(send)send.onclick=()=>{a.status="review";a.note="";
+   state.requests.unshift({id:"req-"+Date.now(),type:"artwork-new",artworkId:a.id,status:"review",at:Date.now(),note:"",payload:null});
+   save();renderRoom();
+   confirmSent("Tu obra entró a revisión",`«${esc(a.title)}» quedó con chip <b>EN REVISIÓN</b>. Cuando sea aprobada se cuelga para el público.`);};
+ }else{$("actQueue").onclick=()=>{closeOverlay();setView("requests");};}}
+/* ---------- Share ---------- */
+function openShare(){
+ const url="https://vanguardiart.com/room/el-despertar-ikira";
+ const text=`Te invito a mi sala «${state.room.title}» en Vanguardiart, museo virtual 3D: ${url}`;
+ openOverlay(`<div class="confirm" style="max-width:560px;text-align:left">
+  <div class="eyebrow">Compartir sala</div><h2>Tu sala, tu link</h2>
+  <p class="sub">Link directo a «${esc(state.room.title)}» de ${esc(state.room.artist)}. En la preview el link apunta a la sala real ya publicada.</p>
+  <label class="fl" for="shareUrl">Link de la sala</label><input type="text" id="shareUrl" readonly value="${url}">
+  <div class="btnrow"><button class="btn" id="copyLink">Copiar link</button>
+  <button class="btn ghost" id="nativeShare">Compartir…</button></div>
+  <div class="btnrow"><a class="btn ghost" style="text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(text)}">WhatsApp</a>
+  <a class="btn ghost" style="text-align:center;text-decoration:none" target="_blank" rel="noopener" href="https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}">Telegram</a></div>
+  <p class="note">Para Instagram usá «Compartir…» en el teléfono o pegá el link en tu bio e historias.</p>
+  <button class="btn ghost" onclick="closeOverlay()">Volver a la sala</button></div>`);
+ $("copyLink").onclick=async()=>{try{await navigator.clipboard.writeText(url);toast("Link copiado.");}
+  catch(e){$("shareUrl").select();document.execCommand("copy");toast("Link copiado.");}};
+ $("nativeShare").onclick=async()=>{if(navigator.share){try{await navigator.share({title:state.room.title,text,url});}catch(e){}}
+  else toast("Este navegador no tiene compartir nativo. Copiá el link.");};}
+/* ---------- Edit room ---------- */
+function openRoomEdit(){
+ const r=state.room;formImg=r.photo||"";
+ openOverlay(`<div class="cols">
+  <div class="artcol">${formImg?`<img class="avatar" id="roomPhotoPreview" src="${esc(formImg)}" alt="Foto del artista">`:'<div class="plaque"><b>Sin foto</b><span>La sala se muestra sin hueco ni placeholder</span></div>'}
+   <div class="plaque"><b>${esc(r.artist)}</b><span>Sala ${esc(r.title)}</span></div>
+   <label class="fl" for="roomPhotoFile" style="text-align:left">Foto (opcional)</label>
+   <input type="file" id="roomPhotoFile" accept="image/*" style="width:100%;color:var(--mut)"></div>
+  <div class="formcol">
+   <div class="eyebrow">Editar sala</div><h2>Tu sala, tu cartel</h2>
+   <p class="sub">Título, foto y bio entran a revisión para cuidar la curaduría. La sala publicada sigue visible mientras tanto.</p>
+   <label class="fl" for="rTitle">Título de la muestra</label><input type="text" id="rTitle" value="${esc(r.title)}">
+   <label class="fl" for="rBio">Bio breve</label><textarea id="rBio">${esc(r.bio)}</textarea>
+   <button class="btn" id="sendRoom">Enviar a revisión</button>
+   <button class="btn ghost" onclick="closeOverlay()">Volver a la sala</button>
+  </div></div>`);
+ $("roomPhotoFile").onchange=e=>{const file=e.target.files[0];if(!file)return;
+  const reader=new FileReader();reader.onload=()=>{formImg=reader.result;
+   const p=$("roomPhotoPreview");if(p)p.src=formImg;};reader.readAsDataURL(file);};
+ $("sendRoom").onclick=()=>{
+  const payload={title:$("rTitle").value.trim(),bio:$("rBio").value.trim(),photo:formImg};
+  if(!payload.title)return toast("La sala necesita un título.");
+  state.requests=state.requests.filter(x=>!(x.type==="room-edit"&&x.status==="review"));
+  state.requests.unshift({id:"req-"+Date.now(),type:"room-edit",artworkId:null,status:"review",at:Date.now(),note:"",payload});
+  save();renderRoom();
+  confirmSent("Cambios de sala en revisión","El cartel actual de tu sala sigue visible. Título, foto y bio nuevos se aplican cuando la plataforma los apruebe.");};}
+/* ---------- NFT popup (testnet, factory live on Fuji + Base Sepolia) ---------- */
+let nftCtx=null;
+async function sha256(s){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));
+ return "0x"+[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
+function openNft(a){
+ if(a.status!=="published"){toast("El NFT se habilita cuando la obra esté aprobada.");return;}
+ nftCtx={artwork:a,contractText:"",contractHash:"",minted:a.nft?{real:!!a.nft.tx,tx:a.nft.tx,chain:a.nft.chain}:null,listing:null};
+ const model=a.nftIntent==="license"?"license":"certificate";
+ openOverlay(`<div class="cols">
+  <div class="artcol"><div class="frame"><img src="${esc(a.img)}" alt="${esc(a.title)}"><span class="chip ok">Publicada</span></div>
+   <div class="plaque"><b>${esc(a.title)}</b><span>Sala ${esc(state.room.title)}</span></div>
+   <div class="splitbar"><i style="width:93%;background:#4a4368"></i><i style="width:6%;background:var(--gold)"></i><i style="width:1%;background:var(--mint)"></i></div>
+   <div class="legend" style="justify-content:center"><span><span class="dot" style="background:#4a4368"></span>Vendedor 93%</span>
+   <span><span class="dot" style="background:var(--gold)"></span>Artista 6%</span>
+   <span><span class="dot" style="background:var(--mint)"></span>Plataforma 1%</span></div>
+   <p class="note">Factory verificada en Avalanche Fuji y Base Sepolia. Mint real en testnet con tu wallet; sin wallet, demo local marcada.</p></div>
+  <div class="formcol">
+   <div class="eyebrow">NFT de la obra · testnet</div><h2>${a.nft?"Tu NFT ya existe":"Crear el NFT"}</h2>
+   <p class="sub">Obra aprobada, lista para mintear. Vos firmás desde tu wallet: la plataforma no custodia fondos ni llaves.</p>
+   <label class="fl" for="nModel">Modelo</label>
+   <select id="nModel"><option value="certificate" ${model==="certificate"?"selected":""}>Certificado de obra física</option>
+   <option value="license" ${model==="license"?"selected":""}>Licencia de obra digital</option>
+   <option value="deferred">Mint diferido</option></select>
+   <div class="frow"><div><label class="fl" for="nPrice">Precio testnet</label><input type="number" id="nPrice" step="0.001" value="0.25"></div>
+   <div><label class="fl" for="nChain">Red testnet</label><select id="nChain">
+    <option value="avalancheFuji" selected>Avalanche Fuji (43113)</option>
+    <option value="baseSepolia">Base Sepolia (84532)</option></select></div></div>
+   <button class="btn ghost" id="nGen">1 · Generar contrato + hash</button>
+   <pre id="nContract" class="hidden"></pre>
+   <div class="statusbox hidden" id="nHash"></div>
+   <label class="check"><input type="checkbox" id="nAccept"><span>Acepto los términos. Sin aceptación registrada no hay mint. ERC-2981 señala regalías (6% artista, 1% plataforma) pero no las impone fuera de canales que las respetan. Transferir el token no transfiere obra física ni copyright salvo pacto expreso.</span></label>
+   <button class="btn ghost" id="nSign" disabled>2 · Registrar aceptación</button>
+   <div class="statusbox" id="nWallet">Wallet sin conectar. Para mint real necesitás una wallet con fondos testnet.</div>
+   <div class="btnrow"><button class="btn ghost" id="nConnect">Conectar wallet</button>
+   <button class="btn ghost" id="nSwitch">Cambiar red</button></div>
+   <button class="btn gold" id="nMint">3 · Mintear en testnet</button>
+   <div class="statusbox" id="nMintOut">${a.nft?`NFT ya creado en ${a.nft.chain==="baseSepolia"?"Base Sepolia":"Avalanche Fuji"}${a.nft.tx?` · <a href="${CHAINS[a.nft.chain].explorer}/tx/${a.nft.tx}" target="_blank" rel="noopener" style="color:var(--mint)">ver transacción</a>`:" (demo local)"}.`:"Sin mint todavía."}</div>
+   <label class="fl" for="nSale">Precio de reventa (testnet)</label><input type="number" id="nSale" step="0.001" value="0.25">
+   <div class="btnrow"><button class="btn ghost" id="nList">Crear listing</button>
+   <button class="btn ghost" id="nBuy" disabled>Comprar (demo de split)</button></div>
+   <div class="statusbox" id="nLedger">El split 93/6/1 se muestra acá al simular la compra. En marketplaces externos puede sumarse su comisión.</div>
+   <button class="btn ghost" onclick="closeOverlay()">Volver a la sala</button>
+  </div></div>`);
+ const accepted=()=>JSON.parse(localStorage.getItem("vg-studio-acceptances")||"[]").some(e=>e.hash===nftCtx.contractHash);
+ $("nGen").onclick=async()=>{
+  const m=$("nModel").value;
+  nftCtx.contractText=`VANGUARDIART — CONTRATO DE PREVIEW TESTNET (plantilla v1.0-testnet, pendiente validación legal)\n\nArtista: ${state.room.artist}\nWallet artista: ${account||"(sin conectar)"}\nObra: ${a.title}\nDatos: ${a.technique} · ${a.year}\nSala: ${state.room.title}\nModelo: ${m==="certificate"?"Certificado de obra física":m==="license"?"Licencia de obra digital":"Mint diferido"}\nPrecio testnet: ${$("nPrice").value}\nIncluye obra física: ${m==="certificate"?"Sí, con entrega documentada":"No"}\nTransfiere copyright: No\nRegalías reventa: 6% artista + 1% Vanguardiart (700 bps al splitter, pesos 6:1; split de venta 93/6/1).\nERC-2981 señala regalías, no las impone fuera de canales que las respetan.\nFecha: ${new Date().toISOString()}`;
+  nftCtx.contractHash=await sha256(nftCtx.contractText);
+  const pre=$("nContract");pre.textContent=nftCtx.contractText;pre.classList.remove("hidden");
+  const hb=$("nHash");hb.innerHTML=`Hash SHA-256: <b>${nftCtx.contractHash}</b> · <a href="#" id="nDl" style="color:var(--mint)">descargar contrato</a>`;
+  hb.classList.remove("hidden");
+  $("nDl").onclick=e=>{e.preventDefault();const link=document.createElement("a");
+   link.href=URL.createObjectURL(new Blob([nftCtx.contractText+"\n\nHash: "+nftCtx.contractHash],{type:"text/plain"}));
+   link.download="vanguardiart-contrato-preview.txt";link.click();};
+  $("nSign").disabled=!$("nAccept").checked;};
+ $("nAccept").onchange=()=>$("nSign").disabled=!($("nAccept").checked&&nftCtx.contractHash);
+ $("nSign").onclick=async()=>{
+  if(!nftCtx.contractHash)return toast("Generá el contrato primero.");
+  let sig=null;
+  if(account&&window.ethereum){try{sig=await window.ethereum.request({method:"personal_sign",
+   params:[`Acepto contrato Vanguardiart preview v1.0-testnet hash ${nftCtx.contractHash}`,account]});}
+   catch(e){return toast("Firma rechazada en la wallet.");}}
+  const arr=JSON.parse(localStorage.getItem("vg-studio-acceptances")||"[]");
+  arr.push({at:new Date().toISOString(),hash:nftCtx.contractHash,account,signature:sig,artwork:a.id});
+  localStorage.setItem("vg-studio-acceptances",JSON.stringify(arr));
+  toast(sig?"Aceptación firmada con tu wallet.":"Aceptación registrada localmente.");};
+ $("nConnect").onclick=async()=>{
+  if(!window.ethereum)return $("nWallet").innerHTML='<span class="err">No se detectó wallet en este navegador. El mint queda como demo local marcada.</span>';
+  try{const acc=await window.ethereum.request({method:"eth_requestAccounts"});account=acc[0];
+   const cid=parseInt(await window.ethereum.request({method:"eth_chainId"}),16);
+   const bal=await window.ethereum.request({method:"eth_getBalance",params:[account,"latest"]});
+   $("nWallet").innerHTML=`Conectada: <b>${account}</b><br>Chain ID: ${cid} ${cid===CHAINS[$("nChain").value].id?'<span class="ok">(red elegida)</span>':'<span class="warn">(distinta de la elegida: usá Cambiar red)</span>'}<br>Saldo testnet: ${(parseInt(bal,16)/1e18).toFixed(6)}`;
+  }catch(e){$("nWallet").innerHTML='<span class="err">Conexión rechazada.</span>';}};
+ $("nSwitch").onclick=async()=>{
+  if(!window.ethereum)return toast("Sin wallet detectada.");
+  const c=CHAINS[$("nChain").value];
+  try{await window.ethereum.request({method:"wallet_switchEthereumChain",params:[{chainId:c.hex}]});}
+  catch(e){if(e.code===4902)await window.ethereum.request({method:"wallet_addEthereumChain",
+   params:[{chainId:c.hex,chainName:c.name,rpcUrls:[c.rpc],blockExplorerUrls:[c.explorer],
+   nativeCurrency:{name:c.sym,symbol:c.sym,decimals:18}}]});else return toast("No se pudo cambiar de red.");}
+  if(account)$("nConnect").click();};
+ $("nMint").onclick=async()=>{
+  const m=$("nModel").value;
+  if(m==="deferred")return $("nMintOut").innerHTML="<b>Mint diferido:</b> queda registrado el estado, sin mintear ahora.";
+  if(!nftCtx.contractHash||!accepted())return $("nMintOut").innerHTML='<span class="warn">Falta generar el contrato y registrar la aceptación. Sin aceptación no hay mint.</span>';
+  const chainKey=$("nChain").value;
+  const artworkHash=await sha256(a.title+a.technique+a.year);
+  if(account&&window.ethereum&&window.ethers){
+   try{$("nMintOut").textContent="Enviando transacciones testnet reales. Confirmá en tu wallet.";
     const provider=new ethers.BrowserProvider(window.ethereum);const signer=await provider.getSigner();
-    let collectionAddr=$('collection').value.trim();
-    if(!collectionAddr){const f=new ethers.Contract(factory,FACTORY_ABI,signer);
-      const tx=await f.deployCollection('Vanguardiart Preview','VGP',platform,6,1,700,'');const rc=await tx.wait();
-      for(const log of rc.logs){try{const p=f.interface.parseLog(log);if(p&&p.name==='CollectionCreated')collectionAddr=p.args.collection;}catch(_){}}
-      $('collection').value=collectionAddr;$('saveCfg').click();}
-    const col=new ethers.Contract(collectionAddr,COLLECTION_ABI,signer);
-    const uri='data:application/json,'+encodeURIComponent(JSON.stringify({name:$('title').value,description:'Vanguardiart testnet preview',attributes:[{trait_type:'model',value:m},{trait_type:'legalHash',value:contractHash}]}));
-    const tx2=await col.mint(account,uri,artworkHash,contractHash,$('tpl').value,m==='certificate'?0:1);const rc2=await tx2.wait();
-    minted={real:true,collection:collectionAddr,tx:rc2.hash,chain:chainKey};
-    $('mintOut').innerHTML=`<span class="ok">Mint testnet REAL ✓</span><br>Colección: ${collectionAddr}<br>Tx: <a href="${CHAINS[chainKey].explorer}/tx/${rc2.hash}" target="_blank" rel="noopener">${rc2.hash}</a>`;
-   }catch(e){$('mintOut').innerHTML='<span class="err">Mint testnet falló/rechazado: '+(e.shortMessage||e.message)+'</span>';return;}
+    const factory=new ethers.Contract(FACTORY,
+     ["function deployCollection(string,string,address,uint256,uint256,uint96,string) returns (address,address)",
+      "event CollectionCreated(address indexed artist,address indexed collection,address indexed splitter,address platform,uint96 royaltyBps,uint256 artistWeight,uint256 platformWeight)"],signer);
+    let collection=localStorage.getItem("vg-studio-collection-"+chainKey)||"";
+    if(!collection){const tx=await factory.deployCollection("Vanguardiart Preview","VGP",PLATFORM_RECIPIENT,6,1,700,"");
+     const rc=await tx.wait();
+     for(const log of rc.logs){try{const p=factory.interface.parseLog(log);
+      if(p&&p.name==="CollectionCreated")collection=p.args.collection;}catch(_){}}
+     localStorage.setItem("vg-studio-collection-"+chainKey,collection);}
+    const col=new ethers.Contract(collection,["function mint(address,string,bytes32,bytes32,string,uint8) returns (uint256)"],signer);
+    const uri="data:application/json,"+encodeURIComponent(JSON.stringify({name:a.title,
+     description:"Vanguardiart testnet preview",attributes:[{trait_type:"model",value:m},{trait_type:"legalHash",value:nftCtx.contractHash}]}));
+    const tx2=await col.mint(account,uri,artworkHash,nftCtx.contractHash,"v1.0-testnet",m==="certificate"?0:1);
+    const rc2=await tx2.wait();
+    nftCtx.minted={real:true,tx:rc2.hash,chain:chainKey,collection};
+    a.nft={model:m,chain:chainKey,tx:rc2.hash,collection};a.nftIntent=m;save();
+    $("nMintOut").innerHTML=`<span class="ok">Mint testnet REAL ✓</span><br>Colección: ${collection}<br>Tx: <a href="${CHAINS[chainKey].explorer}/tx/${rc2.hash}" target="_blank" rel="noopener" style="color:var(--mint)">${rc2.hash}</a>`;
+   }catch(e){$("nMintOut").innerHTML='<span class="err">Mint testnet falló o fue rechazado: '+esc(e.shortMessage||e.message)+"</span>";}
+  }else{
+   nftCtx.minted={real:false,chain:chainKey};
+   a.nft={model:m,chain:chainKey,tx:null,collection:null};a.nftIntent=m;save();
+   $("nMintOut").innerHTML=`<span class="warn"><b>Mint DEMO LOCAL</b> (no es una transacción, no hay token on-chain).</span><br>Red elegida: ${CHAINS[chainKey].name}<br>Para mint real: conectá tu wallet testnet y repetí.`;}};
+ $("nList").onclick=()=>{
+  if(!nftCtx.minted)return $("nLedger").innerHTML='<span class="warn">Primero minteá (real o demo).</span>';
+  nftCtx.listing={price:parseFloat($("nSale").value||0)};
+  $("nLedger").innerHTML=nftCtx.minted.real
+   ?"Listing preparado vía Seaport/Reservoir. La firma de la orden se completa con la colección real; esta preview no firma órdenes en tu nombre."
+   :'<span class="warn"><b>Listing DEMO LOCAL</b></span> sin orden on-chain.';
+  $("nBuy").disabled=false;};
+ $("nBuy").onclick=()=>{
+  if(!nftCtx.listing)return;const p=nftCtx.listing.price;
+  $("nLedger").innerHTML=`<b>Split de la venta (${p} testnet):</b><br>Vendedor 93%: <b>${(p*.93).toFixed(6)}</b><br>Artista 6%: <b>${(p*.06).toFixed(6)}</b><br>Vanguardiart 1%: <b>${(p*.01).toFixed(6)}</b><br><small>${nftCtx.minted.real?"Al ejecutar la orden firmada, Seaport y el splitter liquidan on-chain.":"Compra demo local, sin movimiento de fondos."}</small>`;
+  $("nBuy").disabled=true;};}
+/* ---------- Secondary views: works wall + requests ---------- */
+function reqTitle(r){
+ if(r.type==="room-edit")return "Cambios en la sala";
+ const a=artwork(r.artworkId);
+ return (r.type==="artwork-new"?"Nueva obra: ":"Cambio en: ")+(a?a.title:"obra");}
+function reqImg(r){
+ if(r.type==="room-edit")return r.payload.photo||state.room.photo||"assets/ivan-photo.jpg";
+ if(r.payload&&r.payload.img)return r.payload.img;
+ const a=artwork(r.artworkId);return a?a.img:"";}
+function statusPill(s){return {review:'<span class="pill rev">En revisión</span>',
+ approved:'<span class="pill ok">Aprobada</span>',rejected:'<span class="pill rej">Rechazada</span>',
+ changes:'<span class="pill draft">Cambios pedidos</span>'}[s]||s;}
+function renderWorks(){
+ const sheet=$("sheet");
+ sheet.innerHTML=`<div class="eyebrow">Obras de la sala</div><h2>Pared de galería</h2>
+ <p class="sub">Todas tus obras con su estado. Tocá una para abrirla sin salir de la sala.</p>
+ <div class="grid">${state.artworks.map(a=>{const[chip,cls]=chipFor(a);return `
+  <button class="gcard" data-goto="${a.id}"><div class="frame"><img src="${esc(a.img)}" alt="${esc(a.title)}">
+  <span class="chip ${cls}">${chip}</span>${a.sold?'<span class="chip sold">Vendida</span>':""}</div>
+  <b>${esc(a.title)}</b><span>${esc(a.technique||"Sin técnica")} ${a.price?"· "+esc(a.price):""}</span></button>`;}).join("")}
+  ${role==="artist"?`<button class="gcard" id="gridAdd"><div class="frame empty"><div class="plus">+</div><span>Agregar obra</span></div><b>Marco libre</b><span>Nueva obra</span></button>`:""}
+ </div>
+ ${role==="artist"?'<button class="btn ghost" id="editRoomBtn">Editar sala: título, foto y bio</button>':""}`;
+ sheet.classList.remove("hidden");
+ sheet.querySelectorAll("[data-goto]").forEach(el=>el.onclick=()=>openArtwork(el.dataset.goto));
+ const add=$("gridAdd");if(add)add.onclick=openCreate;
+ const er=$("editRoomBtn");if(er)er.onclick=openRoomEdit;}
+function renderRequests(){
+ const sheet=$("sheet");
+ if(role==="platform"){
+  const queue=state.requests.filter(r=>r.status==="review");
+  sheet.innerHTML=`<div class="eyebrow">Vista plataforma · revisión de obras</div>
+  <h2>Cola de aprobación</h2>
+  <p class="sub">${queue.length?queue.length+" solicitud(es) esperando. Cada obra se revisa colgada en contexto de sala, no en una tabla."
+   :"No hay solicitudes en revisión. Creá una obra desde la vista artista y volvé acá para aprobarla."}</p>
+  ${queue.map(r=>`<button class="req" data-review="${r.id}"><img src="${esc(reqImg(r))}" alt="">
+   <span class="grow"><b>${esc(reqTitle(r))}</b><span>${esc(state.room.artist)} · sala ${esc(state.room.title)} · ${new Date(r.at).toLocaleString("es-AR")}</span></span>
+   ${statusPill(r.status)}</button>`).join("")}
+  <p class="note">Aprobar publica la obra en la sala y habilita su NFT. Pedir cambios o rechazar devuelve la obra al artista con tu nota.</p>`;
+  sheet.querySelectorAll("[data-review]").forEach(el=>el.onclick=()=>openReview(el.dataset.review));
  }else{
-   minted={real:false,id:'DEMO-'+Date.now(),chain:chainKey,model:m,artworkHash,legalHash:contractHash};
-   $('mintOut').innerHTML=`<span class="warn"><b>Mint DEMO LOCAL</b> (no es una transacción, no hay token on-chain).</span><br>ID demo: ${minted.id}<br>Modelo: ${m} · Red elegida: ${CHAINS[chainKey].name}<br>Artwork hash: ${artworkHash}<br>Legal hash: ${contractHash}<br><small>Para mint real: conectá wallet, configurá factory desplegada + recipient plataforma y repetí.</small>`;}
- localStorage.setItem('vg-nft-minted',JSON.stringify(minted));};
-function amounts(){const p=parseFloat($('salePrice').value||0);$('amtSeller').textContent='= '+(p*.93).toFixed(4);$('amtArtist').textContent='= '+(p*.06).toFixed(4);$('amtPlatform').textContent='= '+(p*.01).toFixed(4);return p;}
-$('salePrice').oninput=amounts;amounts();
-$('list').onclick=()=>{if(!minted)return $('tradeOut').innerHTML='<span class="warn">Primero minteá (real o demo).</span>';
- listing={price:amounts(),channel:$('channel').value,real:!!minted.real,at:new Date().toISOString()};
- $('tradeOut').innerHTML=minted.real?`Listing preparado para <b>${listing.channel}</b> a ${listing.price}. La firma de orden Seaport/Reservoir se completa con la colección real; esta preview no firma órdenes en tu nombre.`:`<span class="warn"><b>Listing DEMO LOCAL</b></span> a ${listing.price} vía ${listing.channel} (sin orden on-chain).`;
- $('buy').disabled=false;};
-$('buy').onclick=()=>{if(!listing)return;const p=listing.price;
- const rows=[['Vendedor 93%',p*.93],['Artista 6%',p*.06],['Vanguardiart 1%',p*.01]];
- $('ledger').innerHTML=(listing.real?'<b>Compra testnet:</b> el split lo liquida Seaport + splitter on-chain al ejecutar la orden firmada.<br>':'<span class="warn"><b>Compra DEMO LOCAL</b> (sin movimiento de fondos).</span><br>')+rows.map(r=>`${r[0]}: <b>${r[1].toFixed(6)}</b>`).join('<br>')+`<br>Total: ${p.toFixed(6)} · ${new Date().toLocaleString()}`;
- $('tradeOut').innerHTML+='<br>Compra registrada en el ledger de abajo.';$('buy').disabled=true;};
-$('reset').onclick=()=>{Object.keys(localStorage).filter(k=>k.startsWith('vg-')).forEach(k=>localStorage.removeItem(k));location.reload();};
-</script></body></html>
+  state.requests.forEach(r=>{if(r.status!=="review")r.seen=true;});save();
+  const drafts=state.artworks.filter(a=>a.status==="draft");
+  sheet.innerHTML=`<div class="eyebrow">Solicitudes</div><h2>Estado de tus obras</h2>
+  <p class="sub">Borradores, obras en revisión y decisiones de la plataforma, sin salir de tu sala.</p>
+  ${drafts.map(a=>`<button class="req" data-goto="${a.id}"><img src="${esc(a.img)}" alt="">
+   <span class="grow"><b>${esc(a.title)}</b><span>Borrador sin enviar. Tocá para completarlo y enviarlo a revisión.</span></span>
+   <span class="pill draft">Borrador</span></button>`).join("")}
+  ${state.requests.map(r=>`<button class="req" data-goto="${r.artworkId||""}"><img src="${esc(reqImg(r))}" alt="">
+   <span class="grow"><b>${esc(reqTitle(r))}</b><span>${new Date(r.at).toLocaleString("es-AR")}${r.note?" · Nota: "+esc(r.note):""}</span></span>
+   ${statusPill(r.status)}</button>`).join("")}
+  ${!state.requests.length&&!drafts.length?'<p class="note">Todavía no hay solicitudes. Agregá una obra desde un marco libre.</p>':""}`;
+  sheet.querySelectorAll("[data-goto]").forEach(el=>el.onclick=()=>{
+   if(el.dataset.goto)openArtwork(el.dataset.goto);else openRoomEdit();});
+ }
+ sheet.classList.remove("hidden");renderBadge();}
+/* ---------- Platform review in room context ---------- */
+function openReview(reqId){
+ const r=state.requests.find(x=>x.id===reqId);if(!r)return;
+ const a=r.artworkId?artwork(r.artworkId):null;
+ const data=r.payload||(a?{title:a.title,technique:a.technique,year:a.year,desc:a.desc,price:a.price,img:a.img,nftIntent:a.nftIntent}:null);
+ const isRoom=r.type==="room-edit";
+ openOverlay(`<div class="cols">
+  <div class="artcol"><div class="frame"><img src="${esc(reqImg(r))}" alt=""><span class="chip rev">En revisión</span></div>
+   <div class="plaque"><b>${esc(isRoom?r.payload.title:data.title)}</b><span>Así se vería colgada en la sala</span></div></div>
+  <div class="formcol">
+   <div class="eyebrow">Vista plataforma · ${isRoom?"cambios de sala":r.type==="artwork-new"?"nueva obra":"cambio de ficha"}</div>
+   <h2>${esc(reqTitle(r))}</h2>
+   <p class="sub">${esc(state.room.artist)} · sala ${esc(state.room.title)}${isRoom?"":` · ${esc(data.technique||"")} ${esc(data.year||"")} ${data.price?"· "+esc(data.price):""} · NFT: ${data.nftIntent==="certificate"?"certificado solicitado":data.nftIntent==="license"?"licencia solicitada":"sin NFT"}`}</p>
+   ${!isRoom&&data.desc?`<p class="sub" style="margin-top:8px">${esc(data.desc)}</p>`:""}
+   ${isRoom?`<p class="sub" style="margin-top:8px">${esc(r.payload.bio)}</p>`:""}
+   <label class="fl" for="reviewNote">Nota para el artista (si pedís cambios o rechazás)</label>
+   <textarea id="reviewNote" placeholder="Ej.: la foto está oscura, ¿podés subir una con más luz?"></textarea>
+   <button class="btn" id="approveBtn">${isRoom?"Aprobar cambios de sala":"Aprobar y colgar"}</button>
+   <div class="btnrow"><button class="btn ghost" id="changesBtn">Pedir cambios</button>
+   <button class="btn danger" id="rejectBtn">Rechazar</button></div>
+   <button class="btn ghost" onclick="closeOverlay()">Volver a la cola</button>
+  </div></div>`);
+ const decide=status=>{
+  r.status=status;r.note=$("reviewNote").value.trim();r.seen=false;
+  if(status==="approved"){
+   if(isRoom){state.room.title=r.payload.title;state.room.bio=r.payload.bio;
+    if(r.payload.photo)state.room.photo=r.payload.photo;}
+   else if(a){if(r.payload)Object.assign(a,r.payload);a.status="published";a.note="";}
+  }else if(a&&r.type==="artwork-new"){
+   a.status=status==="rejected"?"rejected":"draft";a.note=r.note;
+  }else if(a){a.note=r.note;}
+  save();renderRoom();closeOverlay();renderRequests();
+  toast(status==="approved"?"Aprobado. Ya está colgado en la sala y el NFT quedó habilitado."
+   :status==="changes"?"Cambios pedidos. La obra volvió al artista con tu nota."
+   :"Solicitud rechazada con nota para el artista.");};
+ $("approveBtn").onclick=()=>decide("approved");
+ $("changesBtn").onclick=()=>{if(!$("reviewNote").value.trim())return toast("Escribí una nota para pedir cambios.");decide("changes");};
+ $("rejectBtn").onclick=()=>{if(!$("reviewNote").value.trim())return toast("Escribí el motivo del rechazo.");decide("rejected");};}
+/* ---------- Dock, roles, exit ---------- */
+function setView(v){view=v;
+ document.querySelectorAll("#dock [data-view]").forEach(b=>b.classList.toggle("on",b.dataset.view===v));
+ if(v==="room")$("sheet").classList.add("hidden");
+ else if(v==="works")renderWorks();
+ else renderRequests();}
+document.querySelectorAll("#dock [data-view]").forEach(b=>b.onclick=()=>setView(b.dataset.view));
+$("shareBtn").onclick=openShare;
+$("exitBtn").onclick=()=>{
+ openOverlay(`<div class="confirm"><div class="eyebrow">Salir del modo estudio</div>
+ <h2>Así ve tu sala el visitante</h2>
+ <p class="sub">Sin barra de edición ni chips de estado: solo las obras publicadas de «${esc(state.room.title)}». En la preview volvés cuando quieras.</p>
+ <button class="btn" id="visitorBtn">Ver como visitante</button>
+ <button class="btn ghost" onclick="closeOverlay()">Seguir en modo estudio</button></div>`);
+ $("visitorBtn").onclick=()=>{closeOverlay();
+  $("dock").classList.add("hidden");$("modePill").textContent="VISTA VISITANTE";
+  document.querySelectorAll(".chip").forEach(c=>c.classList.add("hidden"));
+  const back=document.createElement("button");back.className="btn";back.id="backStudio";
+  back.textContent="Volver al modo estudio";
+  back.style.cssText="position:absolute;left:50%;transform:translateX(-50%);bottom:26px;width:auto;z-index:25;padding:13px 26px";
+  $("stage").appendChild(back);
+  back.onclick=()=>{back.remove();$("dock").classList.remove("hidden");
+   $("modePill").textContent=role==="platform"?"REVISIÓN DE OBRAS":"MODO ESTUDIO";renderRoom();};};}
+function setRole(r){role=r;
+ $("roleArtist").classList.toggle("on",r==="artist");
+ $("rolePlatform").classList.toggle("on",r==="platform");
+ $("modePill").textContent=r==="platform"?"REVISIÓN DE OBRAS":"MODO ESTUDIO";
+ renderRoom();setView(r==="platform"?"requests":"room");
+ toast(r==="platform"?"Vista plataforma: aprobá solicitudes con la obra en contexto de sala."
+  :"Vista artista: tu sala en modo estudio.");}
+$("roleArtist").onclick=()=>setRole("artist");
+$("rolePlatform").onclick=()=>setRole("platform");
+renderRoom();
+setTimeout(()=>toast("Bienvenido a tu sala en modo estudio. Tocá una obra o el marco libre para empezar."),500);
+</script>
+</body></html>

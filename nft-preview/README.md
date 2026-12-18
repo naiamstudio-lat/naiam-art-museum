@@ -1,19 +1,23 @@
-# Vanguardiart NFT preview (testnet, funcional)
+# Vanguardiart studio preview (feat/nft-preview)
 
-Preview aislada en rama `feat/nft-preview`, desplegada en proyecto Pages separado
-`vanguardiart-nft-preview` / https://nft.vanguardiart.com (noindex, sin link desde producción).
+Immersive artist studio preview deployed at https://nft.vanguardiart.com/
+(separate Pages project `vanguardiart-nft-preview`, noindex, testnet banner).
+Production vanguardiart.com and `main` are not touched.
 
-- Regalías 6% artista + 1% Vanguardiart = 700 bps al splitter, pesos 6:1, split de venta 93/6/1.
-- Estados: sin NFT (sin insignia/hueco), certificado físico, licencia digital, mint diferido.
-- Generador de contrato versionado con hash SHA-256, descarga/impresión PDF y aceptación
-  registrada en localStorage (+ firma wallet si está conectada). Sin aceptación no hay mint.
-- Wallet EIP-1193 real: conectar, cambiar/agregar Base Sepolia (84532) o Fuji (43113), saldo.
-- Mint real testnet en Avalanche Fuji y Base Sepolia por defecto: factory
-  `0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B` (misma dirección en ambas)
-  desplegada y source-verified en Snowtrace y Blockscout el 2026-12-17,
-  recipient plataforma testnet preconfigurado (editable). Smoke tests reales
-  en ambas redes: colección + mint + royaltyInfo 700 bps al splitter 6:1
-  verificados on-chain.
-- Reservoir: Base Sepolia tiene API testnet; Fuji no figura en Reservoir (Seaport directo).
-  OpenSea cerró testnet: no se promete aparición allí.
-- Sin escritura a D1/KV de producción; estado solo en el navegador.
+What Ethan can try end to end, with local preview state only:
+- Enter the room "El despertar Ikira" in studio mode: gold frames, status
+  chips (published, change in review, draft), empty frame to add an artwork.
+- Create an artwork with image upload and framed preview, send it to review.
+- Switch to the platform view and approve, request changes or reject with a
+  note, with the artwork shown in room context.
+- Approved artworks publish in the room and unlock the NFT popup: contract
+  generator with SHA-256 hash, recorded acceptance, wallet connect and real
+  testnet mint on Avalanche Fuji / Base Sepolia (factory
+  0xc0a619F595D0F7b45AE66e208Af18DAE6790Ea1B, 700 bps, 6:1 splitter,
+  93/6/1 split). Without a wallet the mint is a clearly marked local demo.
+- Edit a published artwork (change waits for review, published version stays),
+  edit the room (title, photo, bio) through review, share the room link,
+  mark sold, works wall view, visitor view.
+
+State lives in the browser (localStorage). No production D1/KV writes,
+no mainnet, no real money.
