@@ -176,3 +176,64 @@ CREATE INDEX IF NOT EXISTS idx_application_attempts ON artist_application_attemp
 INSERT OR IGNORE INTO settings (key, value) VALUES ('artist_applications_open', '1');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('artist_applications_max', '40');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('artist_applications_budget_mb', '256');
+
+-- Studio moderation (nft.vanguardiart.com preview, separate D1/KV;
+-- STUDIO_MODERATION=1 there blocks the legacy direct-edit endpoints
+-- for artists). The API also creates these tables idempotently at
+-- runtime (ensureStudioTables), so no manual migration step is needed.
+-- Drafts/review/rejected works live in studio_artworks and never reach
+-- the public catalog; only an approved studio_requests row publishes
+-- into artworks/artists. Unapproved images use studio/ object keys and
+-- are served only to the owning artist or the admin.
+CREATE TABLE IF NOT EXISTS studio_artworks (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  technique TEXT NOT NULL DEFAULT '',
+  year TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  price_text TEXT NOT NULL DEFAULT '',   -- free text, e.g. "USD 1.200"; parsed on approval
+  image_key TEXT,                        -- object key (studio/… while unapproved)
+  image_url TEXT,                        -- https or seed path when image_key is NULL
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','review','published','rejected')),
+  sold INTEGER NOT NULL DEFAULT 0,
+  nft_intent TEXT NOT NULL DEFAULT 'none' CHECK (nft_intent IN ('none','certificate','license')),
+  note TEXT NOT NULL DEFAULT '',         -- platform note for the artist
+  width REAL NOT NULL DEFAULT 1.3,
+  height REAL NOT NULL DEFAULT 0.95,
+  created_at TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_studio_artworks_artist ON studio_artworks(artist_id, status);
+
+CREATE TABLE IF NOT EXISTS studio_requests (
+  id TEXT PRIMARY KEY,
+  artist_id TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('artwork-new','artwork-edit','room-edit')),
+  artwork_id TEXT,                       -- NULL for room-edit
+  status TEXT NOT NULL DEFAULT 'review' CHECK (status IN ('review','approved','rejected','changes')),
+  note TEXT NOT NULL DEFAULT '',         -- platform decision note
+  seen INTEGER NOT NULL DEFAULT 0,       -- artist has seen the decision
+  payload_json TEXT,                     -- proposed fields; image bytes live in image_key
+  image_key TEXT,                        -- proposed image object key (studio/…), if any
+  created_at INTEGER NOT NULL DEFAULT 0, -- epoch milliseconds
+  updated_at INTEGER NOT NULL DEFAULT 0, -- epoch milliseconds
+  reviewed_by TEXT                       -- admin user id that decided
+);
+CREATE INDEX IF NOT EXISTS idx_studio_requests_artist ON studio_requests(artist_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_studio_requests_artwork ON studio_requests(artwork_id, status);
+
+CREATE TABLE IF NOT EXISTS nft_records (
+  artwork_id TEXT PRIMARY KEY,           -- published artworks.id
+  artist_id TEXT NOT NULL,
+  model TEXT,                            -- certificate / license / deferred
+  chain TEXT,
+  tx TEXT,
+  collection TEXT,
+  contract_hash TEXT,                    -- SHA-256 of contract_text
+  contract_text TEXT,
+  wallet TEXT,
+  acceptance_json TEXT,                  -- signature, wallet, hash, acceptedAt
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_nft_records_artist ON nft_records(artist_id);

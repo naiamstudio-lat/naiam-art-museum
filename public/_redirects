@@ -3,3 +3,4 @@
 /en/ /en 301
 /es/ /es 301
 /artist/ /artist 301
+/room/* /index.html 200

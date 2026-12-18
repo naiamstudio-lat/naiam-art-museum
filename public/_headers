@@ -1,3 +1,6 @@
+/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+
 # Content Security Policy for the access/panel route only: the museum
 # itself stays unrestricted (3D, fonts, marketplace favicons), while
 # /panel additionally allows the Cloudflare Turnstile challenge.

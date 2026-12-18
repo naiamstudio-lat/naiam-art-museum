@@ -1,35 +1,28 @@
-# Naiam Art Museum — Cloudflare Pages configuration.
-# Front-end (museum + /panel) and the API (functions/api) deploy together
-# to the naiam-art-museum Pages project on every push to main.
-# No secrets in this file: sessions/invites are hashed in D1.
-name = "naiam-art-museum"
+# Vanguardiart NFT preview — Cloudflare Pages configuration.
+# This branch (feat/nft-preview) deploys ONLY to the separate
+# vanguardiart-nft-preview Pages project (nft.vanguardiart.com).
+# It must never point at production D1/KV: preview data lives in its
+# own database and KV namespace, created for this project.
+name = "vanguardiart-nft-preview"
 pages_build_output_dir = "dist"
-compatibility_date = "2026-12-14"
+compatibility_date = "2026-12-17"
 
-# Metadata: users, artists/rooms, artworks, sessions, invites.
 [[d1_databases]]
 binding = "DB"
-database_name = "naiam-art-museum"
-database_id = "5a668e7f-7d6e-4689-b5ec-61f9dfc70b5e"
+database_name = "vanguardiart-nft-preview"
+database_id = "05a3b364-0631-4eb4-a706-3322ff32795b"
 
-# Painting uploads. R2 was not yet enabled on the account when this
-# shipped (API error 10042), so uploads live in Workers KV for now.
-# The API prefers R2 automatically once this binding is added after
-# enabling R2 in the dashboard and creating the bucket:
-#   [[r2_buckets]]
-#   binding = "IMAGES"
-#   bucket_name = "naiam-art-museum-artworks"
 [[kv_namespaces]]
 binding = "IMAGES_KV"
-id = "70704270587347a9bee9838097f5ff3d"
+id = "e10a3b5b7b3e4b61b774a9630f9965a0"
 
-# Cloudflare Turnstile site key (public by design; served to the panel
-# via GET /api/config). Plain-text vars must live here: a git deploy
-# resets dashboard plain-text vars to the wrangler config. The secret
-# key is NOT here — it is the encrypted TURNSTILE_SECRET_KEY Pages env
-# var (secret_text), set via API/dashboard for production + preview.
+# Turnstile widget "Vanguardiart NFT preview" (domains:
+# nft.vanguardiart.com, vanguardiart-nft-preview.pages.dev, localhost).
+# Site key is public; secret is an encrypted Pages env var.
 [vars]
-TURNSTILE_SITE_KEY = "0x4AAAAAAGvcC9VG-LiTq9F0"
+TURNSTILE_SITE_KEY = "0x4AAAAAAG2O_WVHuDk0g0t-"
+STUDIO_MODERATION = "1"
 
 [env.preview.vars]
-TURNSTILE_SITE_KEY = "0x4AAAAAAGvcC9VG-LiTq9F0"
+TURNSTILE_SITE_KEY = "0x4AAAAAAG2O_WVHuDk0g0t-"
+STUDIO_MODERATION = "1"

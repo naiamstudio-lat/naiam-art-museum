@@ -156,6 +156,17 @@ interface StorageInfo {
 const base = import.meta.env.BASE_URL;
 const api = (path: string) => `${base}api/${path}`;
 
+/**
+ * Safe post-sign-in return target: only the museum root (`?next=/`,
+ * as linked from the museum header "Acceso") is honored, so the
+ * artist lands back in the museum with their session. Anything else
+ * (absolute URLs, protocol-relative, other paths) is ignored and the
+ * panel behaves exactly as before.
+ */
+function safeNextPath(): string | null {
+  return new URLSearchParams(location.search).get('next') === '/' ? '/' : null;
+}
+
 let me: UserInfo | null = null;
 let artists: Artist[] = [];
 let artworks: ArtworkRecord[] = [];
@@ -768,6 +779,11 @@ function loginCard(): HTMLElement {
         }),
       });
       me = data.user;
+      const next = safeNextPath();
+      if (next) {
+        location.assign(next);
+        return;
+      }
       statusMessage = t().panel.welcomeBack(me.name);
       myLimits = (await apiJson<{ limits?: LimitsInfo }>('me').catch((): { limits?: LimitsInfo } => ({}))).limits ?? null;
       await refresh();
@@ -830,6 +846,11 @@ function acceptInviteCard(token: string): HTMLElement {
         }),
       });
       me = data.user;
+      const next = safeNextPath();
+      if (next) {
+        location.assign(next);
+        return;
+      }
       myLimits = (await apiJson<{ limits?: LimitsInfo }>('me').catch((): { limits?: LimitsInfo } => ({}))).limits ?? null;
       history.replaceState(null, '', location.pathname);
       statusMessage = t().panel.accountCreated(me.name);

@@ -84,6 +84,10 @@ interface Env {
   // only as an encrypted Pages env var — never in this repo.
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  // Preview only (nft.vanguardiart.com, separate D1/KV): when '1',
+  // artists cannot bypass studio moderation through the legacy direct
+  // artwork/room endpoints; changes go through /api/studio requests.
+  STUDIO_MODERATION?: string;
 }
 interface Context {
   request: Request & { cf?: { country?: string } };
@@ -294,6 +298,9 @@ const OWN_HOSTS = new Set([
   'www.vanguardiart.com',
   'vanguardiart.naiamstudio.com',
   'naiam-art-museum.pages.dev',
+  // NFT/studio preview (own Pages project + D1/KV, never production).
+  'nft.vanguardiart.com',
+  'vanguardiart-nft-preview.pages.dev',
 ]);
 
 /** CSRF guard for mutations: own-host Origin (when sent) + custom header. */
@@ -322,6 +329,10 @@ function publicOrigin(request: Request): string {
     .toLowerCase();
   const host = new URL(request.url).hostname.toLowerCase();
   if (host === 'localhost' || host === '127.0.0.1') return new URL(request.url).origin;
+  // The NFT/studio preview keeps its own origin for invite links.
+  if (forwarded === 'nft.vanguardiart.com' || host === 'nft.vanguardiart.com') {
+    return 'https://nft.vanguardiart.com';
+  }
   // Primary domain since 2026-12-14: new invite links always use
   // vanguardiart.com, whichever own host the admin is browsing.
   if (OWN_HOSTS.has(forwarded) || OWN_HOSTS.has(host)) return 'https://vanguardiart.com';
@@ -526,7 +537,7 @@ async function storeImage(env: Env, key: string, bytes: ArrayBuffer, contentType
 const KV_REFERENCE_LIMIT_BYTES = 1_000_000_000;
 const R2_REFERENCE_LIMIT_BYTES = 10_000_000_000;
 
-async function kvUsage(env: Env, knownKeys: readonly string[] = [], prefixes: readonly string[] = ['artworks/', 'artists/', 'og/', 'applications/']): Promise<{ count: number; bytes: number }> {
+async function kvUsage(env: Env, knownKeys: readonly string[] = [], prefixes: readonly string[] = ['artworks/', 'artists/', 'og/', 'applications/', 'studio/']): Promise<{ count: number; bytes: number }> {
   if (!env.IMAGES_KV) return { count: 0, bytes: 0 };
   let bytes = 0;
   const seen = new Set<string>();
@@ -571,7 +582,7 @@ async function kvUsage(env: Env, knownKeys: readonly string[] = [], prefixes: re
   return { count, bytes };
 }
 
-async function r2Usage(env: Env, prefixes: readonly string[] = ['artworks/', 'artists/', 'og/', 'applications/']): Promise<{ count: number; bytes: number }> {
+async function r2Usage(env: Env, prefixes: readonly string[] = ['artworks/', 'artists/', 'og/', 'applications/', 'studio/']): Promise<{ count: number; bytes: number }> {
   if (!env.IMAGES) return { count: 0, bytes: 0 };
   let count = 0;
   let bytes = 0;
@@ -833,6 +844,1285 @@ async function catalog(
 }
 
 
+// ------------------------------------------------------------- studio mode
+//
+// Moderated studio for the nft.vanguardiart.com preview (separate
+// Pages project with its own D1/KV; production never sets
+// STUDIO_MODERATION and has no studio rows). Visitors keep reading the
+// public catalog (published rooms/artworks only). Artists work on
+// studio_artworks drafts and studio_requests; nothing they submit
+// reaches the real artworks/artists tables until the platform (admin)
+// approves the request. The front-end syncs its whole studio state via
+// POST /api/studio/state, so every transition is re-validated here
+// against the database — the submitted state is a proposal, never
+// trusted. Unapproved images live under studio/ keys and are served
+// only through the session-gated /api/studio/image route (and the
+// /api/images gate below re-checks studio/ keys the same way).
+
+type StudioArtworkStatus = 'draft' | 'review' | 'published' | 'rejected';
+type StudioRequestType = 'artwork-new' | 'artwork-edit' | 'room-edit';
+type StudioRequestStatus = 'review' | 'approved' | 'rejected' | 'changes';
+type NftIntent = 'none' | 'certificate' | 'license';
+
+interface StudioArtworkRow {
+  id: string; artist_id: string; title: string; technique: string; year: string;
+  description: string; price_text: string; image_key: string | null; image_url: string | null;
+  status: StudioArtworkStatus; sold: number; nft_intent: NftIntent; note: string;
+  width: number; height: number; created_at: string; updated_at: string;
+}
+interface StudioRequestRow {
+  id: string; artist_id: string; type: StudioRequestType; artwork_id: string | null;
+  status: StudioRequestStatus; note: string; seen: number; payload_json: string | null;
+  image_key: string | null; created_at: number; updated_at: number; reviewed_by: string | null;
+}
+interface NftRecordRow {
+  artwork_id: string; artist_id: string; model: string | null; chain: string | null;
+  tx: string | null; collection: string | null; contract_hash: string | null;
+  contract_text: string | null; wallet: string | null; acceptance_json: string | null;
+  updated_at: string;
+}
+
+class StudioHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+function studioFail(status: number, message: string): never {
+  throw new StudioHttpError(status, message);
+}
+
+async function ensureStudioTables(env: Env): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS studio_artworks (
+      id TEXT PRIMARY KEY,
+      artist_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      technique TEXT NOT NULL DEFAULT '',
+      year TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      price_text TEXT NOT NULL DEFAULT '',
+      image_key TEXT,
+      image_url TEXT,
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','review','published','rejected')),
+      sold INTEGER NOT NULL DEFAULT 0,
+      nft_intent TEXT NOT NULL DEFAULT 'none' CHECK (nft_intent IN ('none','certificate','license')),
+      note TEXT NOT NULL DEFAULT '',
+      width REAL NOT NULL DEFAULT 1.3,
+      height REAL NOT NULL DEFAULT 0.95,
+      created_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT ''
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_studio_artworks_artist ON studio_artworks(artist_id, status)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS studio_requests (
+      id TEXT PRIMARY KEY,
+      artist_id TEXT NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('artwork-new','artwork-edit','room-edit')),
+      artwork_id TEXT,
+      status TEXT NOT NULL DEFAULT 'review' CHECK (status IN ('review','approved','rejected','changes')),
+      note TEXT NOT NULL DEFAULT '',
+      seen INTEGER NOT NULL DEFAULT 0,
+      payload_json TEXT,
+      image_key TEXT,
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      reviewed_by TEXT
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_studio_requests_artist ON studio_requests(artist_id, status, created_at)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_studio_requests_artwork ON studio_requests(artwork_id, status)'),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS nft_records (
+      artwork_id TEXT PRIMARY KEY,
+      artist_id TEXT NOT NULL,
+      model TEXT,
+      chain TEXT,
+      tx TEXT,
+      collection TEXT,
+      contract_hash TEXT,
+      contract_text TEXT,
+      wallet TEXT,
+      acceptance_json TEXT,
+      updated_at TEXT NOT NULL DEFAULT ''
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_nft_records_artist ON nft_records(artist_id)'),
+  ]);
+}
+
+const STUDIO_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
+const STUDIO_MAX_ARTWORKS = 100;
+const STUDIO_MAX_REQUESTS = 200;
+const STUDIO_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const STUDIO_MAX_PENDING_IMAGES = 12;
+const STUDIO_MAX_PENDING_BYTES = 24 * 1024 * 1024;
+const STUDIO_PAYLOAD_KEYS = new Set([
+  'title', 'technique', 'year', 'desc', 'price', 'img', 'photo', 'bio', 'artist',
+  'nftIntent', 'width', 'height',
+]);
+
+function studioString(value: unknown, max: number, field: string, line = true): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') studioFail(400, `${field} must be text`);
+  return line ? cleanLine(value, max) : cleanText(value, max);
+}
+function studioBool(value: unknown, field: string): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value !== 'boolean') studioFail(400, `${field} must be true or false`);
+  return value;
+}
+function studioDimension(value: unknown, fallback: number, field: string): number {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = positiveNumber(value, 20);
+  if (n === null) studioFail(400, `${field} must be a positive number of at most 20`);
+  return n;
+}
+function studioNftIntent(value: unknown): NftIntent {
+  if (value === undefined || value === null || value === '') return 'none';
+  if (value === 'none' || value === 'certificate' || value === 'license') return value;
+  return studioFail(400, 'nftIntent must be none, certificate or license');
+}
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Parse a free-text price ("USD 1.200", "0,5 ETH") into amount+currency. */
+function parseStudioPrice(text: string): { amount: number; currency: string } | null {
+  const raw = cleanLine(text, 40);
+  if (!raw) return null;
+  const match =
+    raw.match(/^(USD|EUR|ARS|ETH|SOL|POL)\s*([\d.,]+)$/i) ??
+    raw.match(/^([\d.,]+)\s*(USD|EUR|ARS|ETH|SOL|POL)$/i);
+  if (!match) return null;
+  const currency = (match[1].match(/^[A-Za-z]{3}$/) ? match[1] : match[2]).toUpperCase();
+  let digits = match[1].match(/^[A-Za-z]{3}$/) ? match[2] : match[1];
+  if (digits.includes('.') && digits.includes(',')) {
+    // Last separator is the decimal one, the other groups thousands.
+    const decimal = digits.lastIndexOf('.') > digits.lastIndexOf(',') ? '.' : ',';
+    digits = digits.replace(decimal === '.' ? /,/g : /\./g, '').replace(decimal, '.');
+  } else if (/^\d{1,3}([.,]\d{3})+$/.test(digits)) {
+    digits = digits.replace(/[.,]/g, ''); // thousands groups: 1.200 / 1,200
+  } else {
+    digits = digits.replace(',', '.');
+  }
+  const amount = Number(digits);
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000_000_000) return null;
+  return { amount, currency };
+}
+function studioPriceText(row: ArtworkRow): string {
+  return row.price_amount !== null && row.price_amount !== undefined
+    ? `${row.price_currency ?? 'USD'} ${row.price_amount}`
+    : '';
+}
+
+interface StudioImageRef {
+  imageKey: string | null;
+  imageUrl: string | null;
+  pending?: { key: string; bytes: ArrayBuffer; contentType: string };
+}
+const NO_IMAGE: StudioImageRef = { imageKey: null, imageUrl: null };
+function imageRefEquals(a: StudioImageRef, b: StudioImageRef): boolean {
+  // A freshly uploaded data URL is always a change, even though its
+  // deterministic studio key may match the stored one.
+  if (a.pending || b.pending) return false;
+  if (a.imageKey || b.imageKey) return a.imageKey !== null && a.imageKey === b.imageKey;
+  return (a.imageUrl ?? '') === (b.imageUrl ?? '');
+}
+
+interface StudioLoad {
+  targetArtistId: string;
+  room: ArtistRow;
+  real: ArtworkRow[];
+  studio: StudioArtworkRow[];
+  requests: StudioRequestRow[];
+  nft: NftRecordRow[];
+  realById: Map<string, ArtworkRow>;
+  studioById: Map<string, StudioArtworkRow>;
+  requestsById: Map<string, StudioRequestRow>;
+  nftByArtwork: Map<string, NftRecordRow>;
+  referencedKeys: Set<string>;
+  pendingImages: { count: number; bytes: number };
+}
+
+/** The room a studio session works on: the artist's own, else (admin) Iván's or the first. */
+async function studioTargetArtistId(env: Env, user: User): Promise<string> {
+  if (user.role === 'artist') {
+    if (!user.artist_id) studioFail(403, 'this account has no artist room');
+    return user.artist_id;
+  }
+  const ivan = await env.DB.prepare('SELECT id FROM artists WHERE id = ?')
+    .bind('ivan-faleschini').first<{ id: string }>();
+  if (ivan) return ivan.id;
+  const first = await env.DB.prepare('SELECT id FROM artists ORDER BY sort_order, name LIMIT 1')
+    .first<{ id: string }>();
+  if (!first) studioFail(404, 'no artist room exists yet');
+  return first.id;
+}
+
+async function loadStudio(env: Env, user: User): Promise<StudioLoad> {
+  await ensureStudioTables(env);
+  const targetArtistId = await studioTargetArtistId(env, user);
+  const room = await env.DB.prepare(
+    'SELECT id, name, bio, color, wall, sort_order, exhibition_title, is_published, photo_key, slug FROM artists WHERE id = ?',
+  ).bind(targetArtistId).first<ArtistRow>();
+  if (!room) studioFail(404, 'artist room not found');
+  const [real, studio, requests, nft] = await Promise.all([
+    env.DB.prepare('SELECT * FROM artworks WHERE artist_id = ? ORDER BY sort_order, title, id')
+      .bind(targetArtistId).all<ArtworkRow>(),
+    env.DB.prepare('SELECT * FROM studio_artworks WHERE artist_id = ? ORDER BY created_at, id')
+      .bind(targetArtistId).all<StudioArtworkRow>(),
+    user.role === 'admin'
+      ? env.DB.prepare('SELECT * FROM studio_requests ORDER BY created_at DESC, id DESC LIMIT 500')
+          .all<StudioRequestRow>()
+      : env.DB.prepare('SELECT * FROM studio_requests WHERE artist_id = ? ORDER BY created_at DESC, id DESC LIMIT 500')
+          .bind(targetArtistId).all<StudioRequestRow>(),
+    env.DB.prepare('SELECT * FROM nft_records WHERE artist_id = ?')
+      .bind(targetArtistId).all<NftRecordRow>(),
+  ]);
+  const referencedKeys = new Set<string>();
+  for (const row of real.results) if (row.image_key) referencedKeys.add(row.image_key);
+  for (const row of studio.results) if (row.image_key) referencedKeys.add(row.image_key);
+  for (const row of requests.results) if (row.image_key) referencedKeys.add(row.image_key);
+  if (room.photo_key) referencedKeys.add(room.photo_key);
+  return {
+    targetArtistId,
+    room,
+    real: real.results,
+    studio: studio.results,
+    requests: requests.results,
+    nft: nft.results,
+    realById: new Map(real.results.map((row) => [row.id, row])),
+    studioById: new Map(studio.results.map((row) => [row.id, row])),
+    requestsById: new Map(requests.results.map((row) => [row.id, row])),
+    nftByArtwork: new Map(nft.results.map((row) => [row.artwork_id, row])),
+    referencedKeys,
+    pendingImages: { count: 0, bytes: 0 },
+  };
+}
+
+/**
+ * Resolve a submitted image value into a stored reference. Data URLs
+ * are decoded, size-capped and magic-byte sniffed (SVG never passes:
+ * it has no raster magic bytes); the bytes are only written to KV/R2
+ * after every authorization check in the sync has passed. References
+ * to already-stored images must point at objects this artist/admin
+ * already owns — a client cannot adopt another room's image key.
+ */
+function resolveStudioImage(
+  load: StudioLoad,
+  user: User,
+  raw: unknown,
+  kind: 'artwork' | 'request' | 'room',
+  ownerId: string,
+  ownerArtistId: string,
+  field: string,
+): StudioImageRef {
+  if (raw === undefined || raw === null || raw === '') return NO_IMAGE;
+  if (typeof raw !== 'string') studioFail(400, `${field} must be an image reference`);
+  const value = raw.trim();
+  if (!value) return NO_IMAGE;
+
+  if (value.startsWith('data:')) {
+    const match = value.match(/^data:image\/(?:jpeg|png|webp|avif|gif);base64,([A-Za-z0-9+/]+={0,2})$/);
+    if (!match) studioFail(400, `${field} must be a JPEG, PNG, WebP, AVIF or GIF image`);
+    const base64 = match[1];
+    if (base64.length > Math.ceil(STUDIO_MAX_IMAGE_BYTES / 3) * 4 + 4) {
+      studioFail(400, `${field} is larger than 8 MB`);
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = fromBase64(base64);
+    } catch {
+      return studioFail(400, `${field} is not valid base64`);
+    }
+    if (bytes.byteLength === 0 || bytes.byteLength > STUDIO_MAX_IMAGE_BYTES) {
+      studioFail(400, `${field} must be between 1 byte and 8 MB`);
+    }
+    const contentType = sniffImageType(bytes.slice(0, 16));
+    if (!contentType || !IMAGE_TYPES[contentType]) {
+      studioFail(400, `${field} must be a JPEG, PNG, WebP, AVIF or GIF image`);
+    }
+    load.pendingImages.count += 1;
+    load.pendingImages.bytes += bytes.byteLength;
+    if (load.pendingImages.count > STUDIO_MAX_PENDING_IMAGES ||
+        load.pendingImages.bytes > STUDIO_MAX_PENDING_BYTES) {
+      studioFail(400, 'too many new images in one sync');
+    }
+    const key = `studio/${ownerArtistId}/${kind}-${ownerId}.${IMAGE_TYPES[contentType]}`;
+    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    return { imageKey: key, imageUrl: null, pending: { key, bytes: buffer, contentType } };
+  }
+
+  const studioImage = value.match(/^\/api\/studio\/image\/(?:(artwork|request)\/)?([A-Za-z0-9_-]{1,80})$/);
+  if (studioImage) {
+    const rowKind = studioImage[1] ?? 'request';
+    const row = rowKind === 'artwork'
+      ? load.studioById.get(studioImage[2])
+      : load.requestsById.get(studioImage[2]);
+    if (!row || !row.image_key || (user.role !== 'admin' && row.artist_id !== user.artist_id)) {
+      studioFail(400, `${field} references an unknown studio image`);
+    }
+    return { imageKey: row.image_key, imageUrl: null };
+  }
+
+  if (value.startsWith('/api/images/')) {
+    let key = '';
+    try {
+      key = decodeURIComponent(value.slice('/api/images/'.length));
+    } catch {
+      studioFail(400, `${field} references an unknown image`);
+    }
+    if (!/^(artworks|artists|studio)\/[A-Za-z0-9][A-Za-z0-9/_.-]*$/.test(key) || key.includes('..')) {
+      studioFail(400, `${field} references an unknown image`);
+    }
+    const ownStudioKey = key.startsWith(`studio/${ownerArtistId}/`);
+    if (!load.referencedKeys.has(key) && !ownStudioKey && user.role !== 'admin') {
+      studioFail(400, `${field} references an image of another room`);
+    }
+    if (user.role === 'admin' && !load.referencedKeys.has(key) && !key.startsWith('studio/')) {
+      studioFail(400, `${field} references an unknown image`);
+    }
+    return { imageKey: key, imageUrl: null };
+  }
+
+  const external = httpsUrl(value);
+  if (external) return { imageKey: null, imageUrl: external };
+  // Seed/static paths already used by the preview (studio-preview/…)
+  // and same-origin absolute paths; never protocol-relative or ../.
+  if (/^\/?[A-Za-z0-9][A-Za-z0-9/_.-]*\.(?:jpe?g|png|webp|avif|gif)$/i.test(value) && !value.includes('..')) {
+    return { imageKey: null, imageUrl: value };
+  }
+  return studioFail(400, `${field} must be an uploaded image or an https image URL`);
+}
+
+function parseStudioPayload(raw: unknown): Record<string, string> | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isRecord(raw)) studioFail(400, 'request payload must be an object or null');
+  const payload: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!STUDIO_PAYLOAD_KEYS.has(key)) continue; // allowlist: drop the rest
+    if (key === 'img' || key === 'photo') {
+      if (value !== undefined && value !== null && typeof value !== 'string') {
+        studioFail(400, `payload ${key} must be an image reference`);
+      }
+      payload[key] = typeof value === 'string' ? value.trim() : '';
+      continue;
+    }
+    if (key === 'nftIntent') {
+      payload[key] = studioNftIntent(value);
+      continue;
+    }
+    if (key === 'width' || key === 'height') {
+      payload[key] = String(studioDimension(value, key === 'width' ? 1.3 : 0.95, `payload ${key}`));
+      continue;
+    }
+    const max = key === 'desc' || key === 'bio' ? 2000 : key === 'price' ? 40 : key === 'year' ? 40 : 200;
+    payload[key] = studioString(value, max, `payload ${key}`, key !== 'desc' && key !== 'bio');
+  }
+  return payload;
+}
+
+/** Image reference stored inside a request row (payload + image_key). */
+function storedRequestImage(row: StudioRequestRow, payload: Record<string, string> | null): StudioImageRef {
+  if (row.image_key) return { imageKey: row.image_key, imageUrl: null };
+  const raw = (row.type === 'room-edit' ? payload?.photo : payload?.img) ?? '';
+  if (!raw) return NO_IMAGE;
+  if (raw.startsWith('/api/images/')) {
+    return { imageKey: raw.slice('/api/images/'.length), imageUrl: null };
+  }
+  return { imageKey: null, imageUrl: raw };
+}
+function parseStoredPayload(row: StudioRequestRow): Record<string, string> | null {
+  if (!row.payload_json) return null;
+  try {
+    const parsed = JSON.parse(row.payload_json) as unknown;
+    return isRecord(parsed) ? (parsed as Record<string, string>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function studioNftView(record: NftRecordRow | undefined): Record<string, unknown> | null {
+  // An acceptance-only record (contract signed, nothing minted yet)
+  // must not read as "NFT created" in the studio.
+  if (!record || (!record.chain && !record.tx && !record.collection)) return null;
+  return {
+    model: record.model ?? '',
+    chain: record.chain ?? '',
+    tx: record.tx ?? null,
+    collection: record.collection ?? null,
+  };
+}
+
+/**
+ * Authoritative studio state. Published artworks come from the real
+ * artworks table (a studio row with the same id only contributes
+ * nftIntent/note); drafts/review/rejected come from studio_artworks.
+ * With no studio rows yet this simply derives the published room.
+ */
+async function studioState(env: Env, user: User): Promise<Record<string, unknown>> {
+  const load = await loadStudio(env, user);
+  const artworks: Record<string, unknown>[] = [];
+  for (const row of load.real) {
+    const studio = load.studioById.get(row.id);
+    const record = load.nftByArtwork.get(row.id);
+    artworks.push({
+      id: row.id,
+      title: row.title,
+      technique: row.technique ?? '',
+      year: row.year ?? '',
+      desc: row.description ?? '',
+      price: studioPriceText(row) || studio?.price_text || '',
+      img: row.image_key ? `/api/images/${row.image_key}` : (row.image_url ?? ''),
+      status: 'published',
+      sold: row.is_sold === 1,
+      nftIntent: studio?.nft_intent ??
+        (record?.model === 'certificate' || record?.model === 'license' ? record.model : 'none'),
+      nft: studioNftView(record),
+      note: studio?.note ?? '',
+      width: row.width,
+      height: row.height,
+    });
+  }
+  for (const row of load.studio) {
+    if (load.realById.has(row.id)) continue; // real published row wins
+    const record = load.nftByArtwork.get(row.id);
+    artworks.push({
+      id: row.id,
+      title: row.title,
+      technique: row.technique,
+      year: row.year,
+      desc: row.description,
+      price: row.price_text,
+      img: row.image_key
+        ? (row.status === 'published'
+            ? `/api/images/${row.image_key}`
+            : `/api/studio/image/artwork/${row.id}`)
+        : (row.image_url ?? ''),
+      status: row.status,
+      sold: row.sold === 1,
+      nftIntent: row.nft_intent,
+      nft: studioNftView(record),
+      note: row.note,
+      width: row.width,
+      height: row.height,
+    });
+  }
+  const requests = load.requests.map((row) => {
+    const payload = parseStoredPayload(row);
+    if (payload) {
+      const field = row.type === 'room-edit' ? 'photo' : 'img';
+      if (row.image_key) payload[field] = `/api/studio/image/request/${row.id}`;
+      else if (payload.image_url) payload[field] = payload.image_url;
+      delete payload.image_url;
+    }
+    return {
+      id: row.id,
+      type: row.type,
+      artworkId: row.artwork_id,
+      artistId: row.artist_id,
+      status: row.status,
+      at: row.created_at,
+      note: row.note,
+      seen: row.seen === 1,
+      payload,
+    };
+  });
+  return {
+    role: user.role === 'admin' ? 'platform' : 'artist',
+    room: {
+      id: load.room.id,
+      title: load.room.exhibition_title ?? load.room.name,
+      artist: load.room.name,
+      bio: load.room.bio,
+      photo: load.room.photo_key ? `/api/images/${load.room.photo_key}` : '',
+      slug: load.room.slug ?? '',
+    },
+    artworks,
+    requests,
+  };
+}
+
+async function serveStoredImage(env: Env, key: string, cacheControl: string): Promise<Response> {
+  const headers = (contentType: string): Record<string, string> => ({
+    'content-type': contentType,
+    'cache-control': cacheControl,
+    'x-content-type-options': 'nosniff',
+  });
+  if (env.IMAGES) {
+    const object = await env.IMAGES.get(key);
+    if (object) {
+      return new Response(object.body, {
+        headers: headers(object.httpMetadata?.contentType ?? 'application/octet-stream'),
+      });
+    }
+  }
+  if (env.IMAGES_KV) {
+    const { value, metadata } = await env.IMAGES_KV.getWithMetadata(key, 'arrayBuffer');
+    if (value) {
+      const sniffed = sniffImageType(new Uint8Array(value.slice(0, 16)));
+      return new Response(value, {
+        headers: headers(metadata?.contentType ?? sniffed ?? 'application/octet-stream'),
+      });
+    }
+  }
+  return fail(404, 'image not found');
+}
+
+/** Session-gated image for unapproved studio artworks/requests. */
+async function studioImage(env: Env, user: User, kind: string, id: string): Promise<Response> {
+  await ensureStudioTables(env);
+  if (!STUDIO_ID_RE.test(id)) return fail(404, 'image not found');
+  const row = kind === 'artwork'
+    ? await env.DB.prepare('SELECT artist_id, image_key FROM studio_artworks WHERE id = ?')
+        .bind(id).first<{ artist_id: string; image_key: string | null }>()
+    : await env.DB.prepare('SELECT artist_id, image_key FROM studio_requests WHERE id = ?')
+        .bind(id).first<{ artist_id: string; image_key: string | null }>();
+  // Another artist's unapproved image is indistinguishable from missing.
+  if (!row || !row.image_key || (user.role !== 'admin' && row.artist_id !== user.artist_id)) {
+    return fail(404, 'image not found');
+  }
+  return serveStoredImage(env, row.image_key, 'no-store');
+}
+
+interface NormNft { model: string; chain: string; tx: string | null; collection: string | null }
+interface NormArtwork {
+  id: string; title: string; technique: string; year: string; desc: string; price: string;
+  img: StudioImageRef; status: StudioArtworkStatus; sold: boolean; nftIntent: NftIntent;
+  note: string; width: number; height: number; nft: NormNft | null;
+}
+interface NormRequest {
+  id: string; type: StudioRequestType; artworkId: string | null; status: StudioRequestStatus;
+  at: number; note: string; seen: boolean;
+  payload: Record<string, string> | null; payloadImage: StudioImageRef;
+}
+interface NormRoom { title: string; artist: string; bio: string; photo: StudioImageRef }
+
+function normalizeNft(raw: unknown): NormNft | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isRecord(raw)) studioFail(400, 'nft must be an object or null');
+  const model = studioString(raw.model, 40, 'nft model');
+  if (!['certificate', 'license', 'deferred'].includes(model)) {
+    studioFail(400, 'nft model must be certificate, license or deferred');
+  }
+  const tx = raw.tx === undefined || raw.tx === null || raw.tx === '' ? null : studioString(raw.tx, 80, 'nft tx');
+  if (tx !== null && !/^0x[0-9a-fA-F]{64}$/.test(tx)) studioFail(400, 'nft tx must be a transaction hash');
+  const collection = raw.collection === undefined || raw.collection === null || raw.collection === ''
+    ? null
+    : studioString(raw.collection, 60, 'nft collection');
+  if (collection !== null && !/^0x[0-9a-fA-F]{40}$/.test(collection)) {
+    studioFail(400, 'nft collection must be a contract address');
+  }
+  return { model, chain: studioString(raw.chain, 40, 'nft chain'), tx, collection };
+}
+
+function normalizeArtwork(load: StudioLoad, user: User, raw: unknown): NormArtwork {
+  if (!isRecord(raw)) studioFail(400, 'each artwork must be an object');
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!STUDIO_ID_RE.test(id)) studioFail(400, 'artwork id is invalid');
+  const status = raw.status;
+  if (status !== 'draft' && status !== 'review' && status !== 'published' && status !== 'rejected') {
+    studioFail(400, 'artwork status is invalid');
+  }
+  const title = studioString(raw.title, 200, 'artwork title');
+  if (!title) studioFail(400, 'artwork title is required');
+  return {
+    id,
+    title,
+    technique: studioString(raw.technique, 200, 'artwork technique'),
+    year: studioString(raw.year, 40, 'artwork year'),
+    desc: studioString(raw.desc, 2000, 'artwork description', false),
+    price: studioString(raw.price, 40, 'artwork price'),
+    img: resolveStudioImage(load, user, raw.img, 'artwork', id, load.targetArtistId, 'artwork image'),
+    status,
+    sold: studioBool(raw.sold, 'artwork sold'),
+    nftIntent: studioNftIntent(raw.nftIntent),
+    note: studioString(raw.note, 1000, 'artwork note', false),
+    width: studioDimension(raw.width, 1.3, 'artwork width'),
+    height: studioDimension(raw.height, 0.95, 'artwork height'),
+    nft: normalizeNft(raw.nft),
+  };
+}
+
+function normalizeRequest(load: StudioLoad, user: User, raw: unknown): NormRequest {
+  if (!isRecord(raw)) studioFail(400, 'each request must be an object');
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!STUDIO_ID_RE.test(id)) studioFail(400, 'request id is invalid');
+  const type = raw.type;
+  if (type !== 'artwork-new' && type !== 'artwork-edit' && type !== 'room-edit') {
+    studioFail(400, 'request type is invalid');
+  }
+  const status = raw.status;
+  if (status !== 'review' && status !== 'approved' && status !== 'rejected' && status !== 'changes') {
+    studioFail(400, 'request status is invalid');
+  }
+  let artworkId: string | null = null;
+  if (raw.artworkId !== undefined && raw.artworkId !== null && raw.artworkId !== '') {
+    const rawArtworkId = raw.artworkId;
+    if (typeof rawArtworkId !== 'string' || !STUDIO_ID_RE.test(rawArtworkId.trim())) {
+      studioFail(400, 'request artworkId is invalid');
+    }
+    artworkId = rawArtworkId.trim();
+  }
+  if (type === 'room-edit' && artworkId !== null) studioFail(400, 'room-edit requests have no artworkId');
+  if (type !== 'room-edit' && artworkId === null) studioFail(400, 'artwork requests need an artworkId');
+  const payload = parseStudioPayload(raw.payload);
+  const existing = load.requestsById.get(id);
+  const ownerArtistId = existing?.artist_id ?? load.targetArtistId;
+  const imageField = type === 'room-edit' ? 'photo' : 'img';
+  const payloadImage = payload
+    ? resolveStudioImage(load, user, payload[imageField], 'request', id, ownerArtistId, 'request image')
+    : NO_IMAGE;
+  if (payload) {
+    // The irrelevant image field never carries bytes into storage.
+    delete payload[type === 'room-edit' ? 'img' : 'photo'];
+    if (type === 'room-edit' && !payload.title) studioFail(400, 'room-edit payload needs a title');
+    if (type === 'artwork-edit' && !payload.title) studioFail(400, 'artwork-edit payload needs a title');
+    if (type === 'artwork-new' && payload.title !== undefined && !payload.title) {
+      studioFail(400, 'artwork-new payload needs a title');
+    }
+    if (type === 'room-edit' && payloadImage.imageUrl && !payloadImage.imageKey &&
+        payloadImage.imageUrl !== (load.room.photo_key ? `/api/images/${load.room.photo_key}` : '')) {
+      // artists.photo_key can only hold a stored object, not a URL.
+      studioFail(400, 'room photo must be an uploaded image');
+    }
+  }
+  if (type !== 'artwork-new' && !payload) studioFail(400, `${type} requests need a payload`);
+  const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? Math.floor(raw.at) : Date.now();
+  return {
+    id, type, artworkId, status, at,
+    note: studioString(raw.note, 1000, 'request note', false),
+    seen: studioBool(raw.seen, 'request seen'),
+    payload, payloadImage,
+  };
+}
+
+function normalizeRoom(load: StudioLoad, user: User, raw: unknown): NormRoom {
+  if (!isRecord(raw)) studioFail(400, 'state.room is required');
+  return {
+    title: studioString(raw.title, 160, 'room title'),
+    artist: studioString(raw.artist, 120, 'room artist'),
+    bio: studioString(raw.bio, 1000, 'room bio', false),
+    photo: resolveStudioImage(load, user, raw.photo, 'room', load.targetArtistId, load.targetArtistId, 'room photo'),
+  };
+}
+
+/** Payload as stored: image bytes/keys live in image_key, URL in image_url. */
+function storedPayloadJson(request: NormRequest): string | null {
+  if (!request.payload) return null;
+  const payload = { ...request.payload };
+  const field = request.type === 'room-edit' ? 'photo' : 'img';
+  payload[field] = request.payloadImage.imageUrl ?? '';
+  if (request.payloadImage.imageUrl) payload.image_url = request.payloadImage.imageUrl;
+  return JSON.stringify(payload);
+}
+function payloadEqualsStored(request: NormRequest, row: StudioRequestRow): boolean {
+  const stored = parseStoredPayload(row);
+  if (!request.payload && !stored) return true;
+  if (!request.payload || !stored) return false;
+  for (const key of STUDIO_PAYLOAD_KEYS) {
+    if (key === 'img' || key === 'photo') continue;
+    if ((request.payload[key] ?? '') !== (stored[key] ?? '')) return false;
+  }
+  return imageRefEquals(request.payloadImage, storedRequestImage(row, stored));
+}
+
+function artworkMatchesReal(artwork: NormArtwork, real: ArtworkRow, studio: StudioArtworkRow | undefined): boolean {
+  const price = parseStudioPrice(artwork.price);
+  const priceOk = artwork.price === studioPriceText(real) ||
+    (!artwork.price && real.price_amount === null) ||
+    (price !== null && real.price_amount !== null && price.amount === real.price_amount &&
+      price.currency === (real.price_currency ?? 'USD')) ||
+    (price === null && artwork.price !== '' && artwork.price === (studio?.price_text ?? ''));
+  return artwork.title === real.title &&
+    artwork.technique === (real.technique ?? '') &&
+    artwork.year === (real.year ?? '') &&
+    artwork.desc === (real.description ?? '') &&
+    priceOk &&
+    artwork.width === real.width && artwork.height === real.height &&
+    imageRefEquals(artwork.img, { imageKey: real.image_key, imageUrl: real.image_url });
+}
+function artworkMatchesStudio(artwork: NormArtwork, row: StudioArtworkRow): boolean {
+  return artwork.title === row.title && artwork.technique === row.technique &&
+    artwork.year === row.year && artwork.desc === row.description &&
+    artwork.price === row.price_text && artwork.sold === (row.sold === 1) &&
+    artwork.nftIntent === row.nft_intent && artwork.width === row.width &&
+    artwork.height === row.height &&
+    imageRefEquals(artwork.img, { imageKey: row.image_key, imageUrl: row.image_url });
+}
+
+interface ArtworkFields {
+  title: string; technique: string; year: string; desc: string; price: string;
+  img: StudioImageRef; width: number; height: number; sold: boolean; nftIntent: NftIntent;
+}
+function fieldsFromStudio(row: StudioArtworkRow): ArtworkFields {
+  return {
+    title: row.title, technique: row.technique, year: row.year, desc: row.description,
+    price: row.price_text, img: { imageKey: row.image_key, imageUrl: row.image_url },
+    width: row.width, height: row.height, sold: row.sold === 1, nftIntent: row.nft_intent,
+  };
+}
+function fieldsFromReal(row: ArtworkRow, studio: StudioArtworkRow | undefined): ArtworkFields {
+  return {
+    title: row.title, technique: row.technique ?? '', year: row.year ?? '',
+    desc: row.description ?? '', price: studioPriceText(row) || studio?.price_text || '',
+    img: { imageKey: row.image_key, imageUrl: row.image_url },
+    width: row.width, height: row.height, sold: row.is_sold === 1,
+    nftIntent: studio?.nft_intent ?? 'none',
+  };
+}
+/** Overlay an approved request payload on the current artwork fields. */
+function overlayPayload(base: ArtworkFields, row: StudioRequestRow): ArtworkFields {
+  const payload = parseStoredPayload(row);
+  if (!payload) return base;
+  const img = storedRequestImage(row, payload);
+  return {
+    title: payload.title || base.title,
+    technique: payload.technique ?? base.technique,
+    year: payload.year ?? base.year,
+    desc: payload.desc ?? base.desc,
+    price: payload.price ?? base.price,
+    img: img.imageKey || img.imageUrl ? img : base.img,
+    width: payload.width ? Number(payload.width) : base.width,
+    height: payload.height ? Number(payload.height) : base.height,
+    sold: base.sold,
+    nftIntent: payload.nftIntent ? studioNftIntent(payload.nftIntent) : base.nftIntent,
+  };
+}
+
+async function upsertStudioArtwork(
+  env: Env, artistId: string, id: string, fields: ArtworkFields,
+  status: StudioArtworkStatus, note: string,
+): Promise<void> {
+  const now = nowIso();
+  await env.DB.prepare(
+    `INSERT INTO studio_artworks (id, artist_id, title, technique, year, description, price_text,
+       image_key, image_url, status, sold, nft_intent, note, width, height, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET artist_id = excluded.artist_id, title = excluded.title,
+       technique = excluded.technique, year = excluded.year, description = excluded.description,
+       price_text = excluded.price_text, image_key = excluded.image_key,
+       image_url = excluded.image_url, status = excluded.status, sold = excluded.sold,
+       nft_intent = excluded.nft_intent, note = excluded.note, width = excluded.width,
+       height = excluded.height, updated_at = excluded.updated_at`,
+  ).bind(
+    id, artistId, fields.title, fields.technique, fields.year, fields.desc, fields.price,
+    fields.img.imageKey, fields.img.imageUrl, status, fields.sold ? 1 : 0, fields.nftIntent,
+    note, fields.width, fields.height, now, now,
+  ).run();
+}
+
+/** Publish (insert/update) the real artwork behind an approved request. */
+async function publishArtwork(
+  env: Env, artistId: string, artworkId: string, fields: ArtworkFields,
+): Promise<void> {
+  const existing = await env.DB.prepare('SELECT id, artist_id, sort_order, created_at FROM artworks WHERE id = ?')
+    .bind(artworkId).first<{ id: string; artist_id: string; sort_order: number; created_at: string }>();
+  if (existing && existing.artist_id !== artistId) {
+    studioFail(409, 'an artwork with this id already exists in another room');
+  }
+  const artist = await env.DB.prepare('SELECT name FROM artists WHERE id = ?')
+    .bind(artistId).first<{ name: string }>();
+  if (!artist) studioFail(404, 'artist room not found');
+  const price = parseStudioPrice(fields.price);
+  const now = nowIso();
+  if (existing) {
+    await env.DB.prepare(
+      `UPDATE artworks SET title = ?, title_en = ?, author = ?, year = ?, technique = ?,
+         description = ?, width = ?, height = ?, image_key = ?, image_url = ?,
+         price_amount = ?, price_currency = ?, is_sold = ?, updated_at = ? WHERE id = ?`,
+    ).bind(
+      fields.title, fields.title, artist.name, fields.year || null, fields.technique || null,
+      fields.desc || null, fields.width, fields.height, fields.img.imageKey, fields.img.imageUrl,
+      price?.amount ?? null, price?.currency ?? null, fields.sold ? 1 : 0, now, artworkId,
+    ).run();
+  } else {
+    const order = await env.DB.prepare(
+      'SELECT COALESCE(MAX(sort_order), -1) + 1 AS next FROM artworks WHERE artist_id = ?',
+    ).bind(artistId).first<{ next: number }>();
+    await env.DB.prepare(
+      `INSERT INTO artworks (id, artist_id, title, title_en, author, year, technique, description,
+         width, height, image_key, image_url, price_amount, price_currency, is_sold,
+         sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      artworkId, artistId, fields.title, fields.title, artist.name, fields.year || null,
+      fields.technique || null, fields.desc || null, fields.width, fields.height,
+      fields.img.imageKey, fields.img.imageUrl, price?.amount ?? null, price?.currency ?? null,
+      fields.sold ? 1 : 0, order?.next ?? 0, now, now,
+    ).run();
+  }
+  await upsertStudioArtwork(env, artistId, artworkId, fields, 'published', '');
+}
+
+/** Pre-validate an approval so a decision never half-applies. */
+async function validateApproval(env: Env, row: StudioRequestRow): Promise<void> {
+  const payload = parseStoredPayload(row);
+  if (row.type === 'room-edit') {
+    if (!payload?.title) studioFail(409, 'room-edit request has no title to approve');
+    const img = storedRequestImage(row, payload);
+    if (img.imageUrl && !img.imageKey) studioFail(409, 'room photo must be an uploaded image');
+    return;
+  }
+  if (!row.artwork_id) studioFail(409, 'request has no artwork');
+  const studio = await env.DB.prepare('SELECT * FROM studio_artworks WHERE id = ?')
+    .bind(row.artwork_id).first<StudioArtworkRow>();
+  const real = await env.DB.prepare('SELECT * FROM artworks WHERE id = ?')
+    .bind(row.artwork_id).first<ArtworkRow>();
+  if (real && real.artist_id !== row.artist_id) {
+    studioFail(409, 'an artwork with this id already exists in another room');
+  }
+  if (studio && studio.artist_id !== row.artist_id) studioFail(409, 'artwork belongs to another artist');
+  if (row.type === 'artwork-new') {
+    if (!studio && !payload?.title) studioFail(409, 'artwork to approve no longer exists');
+    const base = studio ? fieldsFromStudio(studio) : null;
+    const fields = base ? overlayPayload(base, row) : null;
+    const img = fields?.img ?? storedRequestImage(row, payload);
+    if (!img.imageKey && !img.imageUrl) studioFail(409, 'artwork to approve has no image');
+  } else if (!real && !studio) {
+    studioFail(409, 'artwork to edit no longer exists');
+  }
+}
+
+/** Apply an approved/rejected/changes decision's side effects. */
+async function applyDecision(env: Env, row: StudioRequestRow, decision: StudioRequestStatus, note: string): Promise<void> {
+  const payload = parseStoredPayload(row);
+  if (decision !== 'approved') {
+    if (row.type === 'artwork-new' && row.artwork_id) {
+      // Rejected stays rejected; "changes" returns the work as a draft
+      // the artist can edit and resubmit, with the platform note.
+      await env.DB.prepare(
+        'UPDATE studio_artworks SET status = ?, note = ?, updated_at = ? WHERE id = ? AND artist_id = ?',
+      ).bind(decision === 'rejected' ? 'rejected' : 'draft', note, nowIso(), row.artwork_id, row.artist_id).run();
+    } else if (row.type === 'artwork-edit' && row.artwork_id) {
+      // The published artwork is untouched; only the note surfaces.
+      const real = await env.DB.prepare('SELECT * FROM artworks WHERE id = ?')
+        .bind(row.artwork_id).first<ArtworkRow>();
+      const studio = await env.DB.prepare('SELECT * FROM studio_artworks WHERE id = ?')
+        .bind(row.artwork_id).first<StudioArtworkRow>();
+      if (real && real.artist_id === row.artist_id) {
+        await upsertStudioArtwork(env, row.artist_id, row.artwork_id, fieldsFromReal(real, studio), 'published', note);
+      } else if (studio && studio.artist_id === row.artist_id) {
+        await env.DB.prepare('UPDATE studio_artworks SET note = ?, updated_at = ? WHERE id = ?')
+          .bind(note, nowIso(), row.artwork_id).run();
+      }
+    }
+    return;
+  }
+
+  if (row.type === 'room-edit') {
+    const img = storedRequestImage(row, payload);
+    const current = await env.DB.prepare('SELECT photo_key FROM artists WHERE id = ?')
+      .bind(row.artist_id).first<{ photo_key: string | null }>();
+    // Room publication (is_published) is deliberately not touched.
+    await env.DB.prepare(
+      `UPDATE artists SET exhibition_title = ?, bio = COALESCE(?, bio),
+         name = COALESCE(?, name), photo_key = COALESCE(?, photo_key) WHERE id = ?`,
+    ).bind(
+      payload?.title ?? null,
+      payload?.bio ?? null,
+      payload?.artist ? cleanLine(payload.artist, 120) : null,
+      img.imageKey,
+      row.artist_id,
+    ).run();
+    if (img.imageKey && current?.photo_key && current.photo_key !== img.imageKey) {
+      await deleteImage(env, current.photo_key);
+    }
+    return;
+  }
+
+  const artworkId = row.artwork_id as string;
+  const studio = await env.DB.prepare('SELECT * FROM studio_artworks WHERE id = ?')
+    .bind(artworkId).first<StudioArtworkRow>();
+  const real = await env.DB.prepare('SELECT * FROM artworks WHERE id = ?')
+    .bind(artworkId).first<ArtworkRow>();
+  if (row.type === 'artwork-new') {
+    const base: ArtworkFields = studio
+      ? fieldsFromStudio(studio)
+      : {
+          title: payload?.title ?? '', technique: payload?.technique ?? '', year: payload?.year ?? '',
+          desc: payload?.desc ?? '', price: payload?.price ?? '', img: NO_IMAGE,
+          width: payload?.width ? Number(payload.width) : 1.3,
+          height: payload?.height ? Number(payload.height) : 0.95,
+          sold: false, nftIntent: payload?.nftIntent ? studioNftIntent(payload.nftIntent) : 'none',
+        };
+    await publishArtwork(env, row.artist_id, artworkId, overlayPayload(base, row));
+    return;
+  }
+  // artwork-edit: update the published record in place; an edit of a
+  // still-unpublished work only updates its studio draft/review row.
+  if (real && real.artist_id === row.artist_id) {
+    await publishArtwork(env, row.artist_id, artworkId, overlayPayload(fieldsFromReal(real, studio ?? undefined), row));
+  } else if (studio && studio.artist_id === row.artist_id) {
+    const fields = overlayPayload(fieldsFromStudio(studio), row);
+    await upsertStudioArtwork(env, row.artist_id, artworkId, fields, studio.status, '');
+  } else {
+    studioFail(409, 'artwork to edit no longer exists');
+  }
+}
+
+async function globalOwners(
+  env: Env, table: 'artworks' | 'studio_artworks' | 'studio_requests', ids: string[],
+): Promise<Map<string, string>> {
+  const owners = new Map<string, string>();
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    if (!chunk.length) continue;
+    const rows = await env.DB.prepare(
+      `SELECT id, artist_id FROM ${table} WHERE id IN (${chunk.map(() => '?').join(',')})`,
+    ).bind(...chunk).all<{ id: string; artist_id: string }>();
+    for (const row of rows.results) owners.set(row.id, row.artist_id);
+  }
+  return owners;
+}
+
+/**
+ * POST /api/studio/state — authoritative whole-state sync.
+ * Artist: drafts/review artworks and new/seen/resubmitted requests are
+ * theirs to change; published artworks only sold + nftIntent (+ NFT
+ * record once published); the room never changes directly. Omitting a
+ * pending request cancels it (the UI replaces requests that way);
+ * omitting a non-published studio artwork deletes it; published works
+ * and decided requests are never deleted by omission.
+ * Platform (admin): only request decisions are applied, using the
+ * stored payload; submitted room/artworks are otherwise ignored, and
+ * inventing requests or publishing without an approved request is 403.
+ */
+async function studioSync(request: Request, env: Env, user: User): Promise<Response> {
+  try {
+    const body = (await request.json().catch(() => null)) as { state?: unknown } | null;
+    const state = body && isRecord(body.state) ? body.state : null;
+    if (!state) studioFail(400, 'state is required');
+    if (!Array.isArray(state.artworks) || state.artworks.length > STUDIO_MAX_ARTWORKS) {
+      studioFail(400, `state.artworks must be an array of at most ${STUDIO_MAX_ARTWORKS}`);
+    }
+    if (!Array.isArray(state.requests) || state.requests.length > STUDIO_MAX_REQUESTS) {
+      studioFail(400, `state.requests must be an array of at most ${STUDIO_MAX_REQUESTS}`);
+    }
+    const load = await loadStudio(env, user);
+    const room = normalizeRoom(load, user, state.room);
+    const artworks = state.artworks.map((raw: unknown) => normalizeArtwork(load, user, raw));
+    const requests = state.requests.map((raw: unknown) => normalizeRequest(load, user, raw));
+    if (new Set(artworks.map((a) => a.id)).size !== artworks.length) studioFail(400, 'duplicate artwork id');
+    if (new Set(requests.map((r) => r.id)).size !== requests.length) studioFail(400, 'duplicate request id');
+    const submittedArtworks = new Map(artworks.map((a) => [a.id, a]));
+    const submittedRequests = new Map(requests.map((r) => [r.id, r]));
+    const [realOwners, studioOwners, requestOwners] = await Promise.all([
+      globalOwners(env, 'artworks', artworks.map((a) => a.id)),
+      globalOwners(env, 'studio_artworks', artworks.map((a) => a.id)),
+      globalOwners(env, 'studio_requests', requests.map((r) => r.id)),
+    ]);
+
+    const steps: (() => Promise<void>)[] = [];
+    const fieldsOf = (a: NormArtwork): ArtworkFields => ({
+      title: a.title, technique: a.technique, year: a.year, desc: a.desc, price: a.price,
+      img: a.img, width: a.width, height: a.height, sold: a.sold, nftIntent: a.nftIntent,
+    });
+
+    if (user.role === 'artist') {
+      const artistId = load.targetArtistId;
+      if (room.title !== (load.room.exhibition_title ?? load.room.name) ||
+          room.artist !== load.room.name || room.bio !== load.room.bio ||
+          !imageRefEquals(room.photo, { imageKey: load.room.photo_key, imageUrl: null })) {
+        studioFail(403, 'room changes need a room-edit request');
+      }
+
+      for (const artwork of artworks) {
+        const real = load.realById.get(artwork.id);
+        const studio = load.studioById.get(artwork.id);
+        if (!real && !studio &&
+            ((realOwners.has(artwork.id) && realOwners.get(artwork.id) !== artistId) ||
+             (studioOwners.has(artwork.id) && studioOwners.get(artwork.id) !== artistId))) {
+          studioFail(403, 'artwork id belongs to another artist');
+        }
+        if (real || studio?.status === 'published') {
+          if (artwork.status !== 'published') {
+            studioFail(403, 'a published artwork cannot be unpublished from the studio');
+          }
+          const unchanged = real
+            ? artworkMatchesReal(artwork, real, studio)
+            : artworkMatchesStudio(
+                { ...artwork, sold: studio!.sold === 1, nftIntent: studio!.nft_intent }, studio!);
+          if (!unchanged) {
+            studioFail(403, 'published artworks only allow sold and nftIntent changes; use an artwork-edit request');
+          }
+          const mirror: ArtworkFields = {
+            ...(real ? fieldsFromReal(real, studio) : fieldsFromStudio(studio!)),
+            sold: artwork.sold, nftIntent: artwork.nftIntent,
+          };
+          steps.push(async () => {
+            if (real && (real.is_sold === 1) !== artwork.sold) {
+              await env.DB.prepare('UPDATE artworks SET is_sold = ?, updated_at = ? WHERE id = ?')
+                .bind(artwork.sold ? 1 : 0, nowIso(), artwork.id).run();
+            }
+            await upsertStudioArtwork(env, artistId, artwork.id, mirror, 'published', studio?.note ?? '');
+          });
+          if (artwork.nft) {
+            if (!real) studioFail(403, 'NFT records need a published artwork');
+            const nft = artwork.nft;
+            steps.push(async () => {
+              await env.DB.prepare(
+                `INSERT INTO nft_records (artwork_id, artist_id, model, chain, tx, collection, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(artwork_id) DO UPDATE SET artist_id = excluded.artist_id,
+                   model = excluded.model, chain = excluded.chain, tx = excluded.tx,
+                   collection = excluded.collection, updated_at = excluded.updated_at`,
+              ).bind(artwork.id, artistId, nft.model, nft.chain || null, nft.tx, nft.collection, nowIso()).run();
+            });
+          }
+          continue;
+        }
+        if (artwork.nft) studioFail(403, 'NFT records need a published artwork');
+        if (artwork.status === 'published') {
+          studioFail(403, 'artists cannot publish artworks; send them for review');
+        }
+        if (artwork.status === 'review' && !artwork.img.imageKey && !artwork.img.imageUrl) {
+          studioFail(400, 'an artwork in review needs an image');
+        }
+        if (studio) {
+          if (artwork.status === 'rejected' && studio.status !== 'rejected') {
+            studioFail(403, 'only the platform can reject an artwork');
+          }
+          if (artwork.status === 'rejected' && !artworkMatchesStudio(artwork, studio)) {
+            studioFail(403, 'a rejected artwork must be edited back to draft or review');
+          }
+          const note = artwork.status === 'review' && studio.status !== 'review' ? '' : studio.note;
+          steps.push(() => upsertStudioArtwork(env, artistId, artwork.id, fieldsOf(artwork), artwork.status, note));
+        } else {
+          if (artwork.status === 'rejected') studioFail(403, 'a new artwork can only be draft or review');
+          steps.push(() => upsertStudioArtwork(env, artistId, artwork.id, fieldsOf(artwork), artwork.status, ''));
+        }
+      }
+      // Omitted non-published studio artworks are deleted by the sync.
+      for (const row of load.studio) {
+        if (row.status === 'published' || submittedArtworks.has(row.id)) continue;
+        if (requests.some((r) => r.artworkId === row.id)) {
+          studioFail(400, 'a submitted request references an omitted artwork');
+        }
+        steps.push(async () => {
+          await env.DB.prepare('DELETE FROM studio_artworks WHERE id = ? AND artist_id = ? AND status != ?')
+            .bind(row.id, artistId, 'published').run();
+        });
+      }
+
+      const pendingKeys = new Set<string>();
+      const claimPending = (req: NormRequest): void => {
+        const key = `${req.type}:${req.artworkId ?? ''}`;
+        if (pendingKeys.has(key)) studioFail(409, 'a similar request is already in review');
+        pendingKeys.add(key);
+      };
+      const validateRequestTarget = (req: NormRequest): void => {
+        if (req.type === 'artwork-new') {
+          const artwork = submittedArtworks.get(req.artworkId as string);
+          if (!artwork || artwork.status !== 'review') {
+            studioFail(400, 'artwork-new requests need the artwork in review');
+          }
+        } else if (req.type === 'artwork-edit') {
+          const artwork = submittedArtworks.get(req.artworkId as string);
+          const known = artwork ?? load.realById.get(req.artworkId as string) ??
+            load.studioById.get(req.artworkId as string);
+          if (!known) studioFail(400, 'artwork-edit request references an unknown artwork');
+          const status = artwork?.status ??
+            (load.realById.has(req.artworkId as string) ? 'published' : load.studioById.get(req.artworkId as string)?.status);
+          if (status !== 'published' && status !== 'review') {
+            studioFail(400, 'draft or rejected artworks are edited directly, not by request');
+          }
+        }
+      };
+
+      for (const req of requests) {
+        const existing = load.requestsById.get(req.id);
+        if (!existing) {
+          if (requestOwners.has(req.id)) studioFail(403, 'request id belongs to another artist');
+          if (req.status !== 'review') studioFail(403, 'a new request can only enter review');
+          validateRequestTarget(req);
+          claimPending(req);
+          const nowMs = Date.now();
+          const at = req.at > nowMs + 300_000 || req.at < nowMs - 30 * 86_400_000 ? nowMs : req.at;
+          steps.push(async () => {
+            await env.DB.prepare(
+              `INSERT INTO studio_requests (id, artist_id, type, artwork_id, status, note, seen,
+                 payload_json, image_key, created_at, updated_at, reviewed_by)
+               VALUES (?, ?, ?, ?, 'review', '', 0, ?, ?, ?, ?, NULL)`,
+            ).bind(req.id, artistId, req.type, req.artworkId, storedPayloadJson(req),
+              req.payloadImage.imageKey, at, nowMs).run();
+          });
+          continue;
+        }
+        if (existing.type !== req.type || existing.artwork_id !== req.artworkId) {
+          studioFail(403, 'a request type and artwork cannot change');
+        }
+        if (existing.status === 'review') {
+          if (req.status !== 'review') studioFail(403, 'only the platform can decide a request');
+          if (!payloadEqualsStored(req, existing)) {
+            studioFail(403, 'a request in review cannot change; cancel it and send a new one');
+          }
+          claimPending(req);
+          if (req.seen && existing.seen !== 1) {
+            steps.push(async () => {
+              await env.DB.prepare('UPDATE studio_requests SET seen = 1, updated_at = ? WHERE id = ?')
+                .bind(Date.now(), req.id).run();
+            });
+          }
+        } else if (req.status === existing.status) {
+          if (!payloadEqualsStored(req, existing)) studioFail(403, 'a decided request cannot change');
+          if (req.seen && existing.seen !== 1) {
+            steps.push(async () => {
+              await env.DB.prepare('UPDATE studio_requests SET seen = 1, updated_at = ? WHERE id = ?')
+                .bind(Date.now(), req.id).run();
+            });
+          }
+        } else if ((existing.status === 'rejected' || existing.status === 'changes') && req.status === 'review') {
+          validateRequestTarget(req);
+          claimPending(req);
+          steps.push(async () => {
+            const result = await env.DB.prepare(
+              `UPDATE studio_requests SET status = 'review', note = '', seen = 0, payload_json = ?,
+                 image_key = ?, updated_at = ?, reviewed_by = NULL
+                WHERE id = ? AND artist_id = ? AND status IN ('rejected','changes')`,
+            ).bind(storedPayloadJson(req), req.payloadImage.imageKey, Date.now(), req.id, artistId).run();
+            if (!d1Changes(result)) studioFail(409, 'request was already decided');
+          });
+        } else {
+          studioFail(409, 'request was already decided; reload the studio');
+        }
+      }
+      // Omitted pending requests are cancelled; decided ones are kept.
+      for (const row of load.requests) {
+        if (row.status !== 'review' || submittedRequests.has(row.id)) continue;
+        steps.push(async () => {
+          await env.DB.prepare("DELETE FROM studio_requests WHERE id = ? AND artist_id = ? AND status = 'review'")
+            .bind(row.id, artistId).run();
+        });
+      }
+    } else {
+      // Platform: decisions only, from stored payloads.
+      const pendingUpload = [...artworks.map((a) => a.img), ...requests.map((r) => r.payloadImage), room.photo]
+        .some((img) => img.pending);
+      if (pendingUpload) studioFail(403, 'the platform cannot upload or replace studio images');
+      interface Decision { row: StudioRequestRow; next: StudioRequestStatus; note: string }
+      const decisions: Decision[] = [];
+      for (const req of requests) {
+        const existing = load.requestsById.get(req.id);
+        if (!existing) studioFail(403, 'the platform cannot create requests');
+        if (existing.type !== req.type || existing.artwork_id !== req.artworkId) {
+          studioFail(403, 'a request type and artwork cannot change');
+        }
+        if (existing.status === 'review' && req.status !== 'review') {
+          if ((req.status === 'rejected' || req.status === 'changes') && !req.note) {
+            studioFail(400, 'a note is required to reject or request changes');
+          }
+          decisions.push({ row: existing, next: req.status, note: req.note });
+        } else if (existing.status !== 'review' && req.status !== existing.status) {
+          studioFail(409, 'request was already decided');
+        }
+      }
+      const approving = new Set(
+        decisions.filter((d) => d.next === 'approved' && d.row.artwork_id).map((d) => d.row.artwork_id as string),
+      );
+      for (const artwork of artworks) {
+        const real = load.realById.get(artwork.id);
+        const studio = load.studioById.get(artwork.id);
+        if (!real && !studio) studioFail(403, 'the platform cannot create artworks');
+        if (real && artwork.status !== 'published') {
+          studioFail(403, 'the platform cannot unpublish an artwork from the studio');
+        }
+        if (!real && artwork.status === 'published' && !approving.has(artwork.id)) {
+          studioFail(403, 'an artwork can only be published by approving its request');
+        }
+      }
+      for (const decision of decisions) {
+        if (decision.next === 'approved') await validateApproval(env, decision.row);
+      }
+      for (const decision of decisions) {
+        steps.push(async () => {
+          const claimed = await env.DB.prepare(
+            `UPDATE studio_requests SET status = ?, note = ?, seen = 0, reviewed_by = ?, updated_at = ?
+              WHERE id = ? AND status = 'review'`,
+          ).bind(decision.next, decision.note, user.id, Date.now(), decision.row.id).run();
+          if (!d1Changes(claimed)) studioFail(409, 'request was already decided');
+          try {
+            await applyDecision(env, decision.row, decision.next, decision.note);
+          } catch (error) {
+            await env.DB.prepare(
+              `UPDATE studio_requests SET status = 'review', note = ?, seen = ?, reviewed_by = NULL,
+                 updated_at = ? WHERE id = ? AND status = ? AND reviewed_by = ?`,
+            ).bind(decision.row.note, decision.row.seen, Date.now(), decision.row.id, decision.next, user.id)
+              .run().catch(() => undefined);
+            throw error;
+          }
+        });
+      }
+    }
+
+    // Images are stored only after every check above has passed.
+    const pending = [...artworks.map((a) => a.img), ...requests.map((r) => r.payloadImage), room.photo]
+      .flatMap((img) => (img.pending ? [img.pending] : []));
+    for (const image of pending) await storeImage(env, image.key, image.bytes, image.contentType);
+    for (const step of steps) await step();
+    return json({ ok: true, ...(await studioState(env, user)) });
+  } catch (error) {
+    if (error instanceof StudioHttpError) return fail(error.status, error.message);
+    throw error;
+  }
+}
+
+/** POST /api/studio/nft-acceptance — artist-owner contract acceptance. */
+async function studioNftAcceptance(request: Request, env: Env, user: User): Promise<Response> {
+  try {
+    if (user.role !== 'artist' || !user.artist_id) {
+      studioFail(403, 'only the owning artist can accept an NFT contract');
+    }
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body) studioFail(400, 'acceptance body is required');
+    const artworkId = typeof body.artworkId === 'string' ? body.artworkId.trim() : '';
+    if (!STUDIO_ID_RE.test(artworkId)) studioFail(400, 'artworkId is invalid');
+    const model = studioString(body.model, 40, 'model');
+    if (!['certificate', 'license', 'deferred'].includes(model)) {
+      studioFail(400, 'model must be certificate, license or deferred');
+    }
+    const contractHash = studioString(body.contractHash, 80, 'contractHash').replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{64}$/.test(contractHash)) studioFail(400, 'contractHash must be a SHA-256 hash');
+    const contractText = studioString(body.contractText, 20_000, 'contractText', false);
+    if (!contractText) studioFail(400, 'contractText is required');
+    const wallet = body.wallet === undefined || body.wallet === null || body.wallet === ''
+      ? null
+      : studioString(body.wallet, 60, 'wallet');
+    if (wallet !== null && !/^0x[0-9a-fA-F]{40}$/.test(wallet)) studioFail(400, 'wallet must be an address');
+    const signature = body.signature === undefined || body.signature === null || body.signature === ''
+      ? null
+      : studioString(body.signature, 500, 'signature');
+    if (signature !== null && !/^0x[0-9a-fA-F]+$/.test(signature)) studioFail(400, 'signature is invalid');
+    if (signature !== null && !wallet) studioFail(400, 'wallet is required with a signature');
+
+    await ensureStudioTables(env);
+    const artwork = await env.DB.prepare('SELECT id, artist_id FROM artworks WHERE id = ?')
+      .bind(artworkId).first<{ id: string; artist_id: string }>();
+    if (!artwork || artwork.artist_id !== user.artist_id) {
+      studioFail(404, 'published artwork not found in your room');
+    }
+    const acceptance = JSON.stringify({
+      signature, wallet, contractHash, model, userId: user.id, acceptedAt: nowIso(),
+    });
+    await env.DB.prepare(
+      `INSERT INTO nft_records (artwork_id, artist_id, model, contract_hash, contract_text,
+         wallet, acceptance_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(artwork_id) DO UPDATE SET artist_id = excluded.artist_id, model = excluded.model,
+         contract_hash = excluded.contract_hash, contract_text = excluded.contract_text,
+         wallet = excluded.wallet, acceptance_json = excluded.acceptance_json,
+         updated_at = excluded.updated_at`,
+    ).bind(artworkId, user.artist_id, model, contractHash, contractText, wallet, acceptance, nowIso()).run();
+    if (model === 'certificate' || model === 'license') {
+      await env.DB.prepare(
+        'UPDATE studio_artworks SET nft_intent = ?, updated_at = ? WHERE id = ? AND artist_id = ?',
+      ).bind(model, nowIso(), artworkId, user.artist_id).run();
+    }
+    return json({ ok: true, artworkId, model, contractHash, wallet, accepted: signature !== null });
+  } catch (error) {
+    if (error instanceof StudioHttpError) return fail(error.status, error.message);
+    throw error;
+  }
+}
+
 // ------------------------------------------------------- artist applications
 //
 // Public open call at /artist. The quota is race-safe by construction:
@@ -1059,7 +2349,7 @@ async function cleanupOrphanApplicationFiles(env: Env): Promise<number> {
 
 /** Bytes applications may still reserve, honoring the storage safety cap. */
 async function applicationAllowanceBytes(env: Env, settings: ApplicationSettings): Promise<number> {
-  const otherPrefixes = ['artworks/', 'artists/', 'og/'];
+  const otherPrefixes = ['artworks/', 'artists/', 'og/', 'studio/'];
   const [kv, r2] = await Promise.all([
     kvUsage(env, [], otherPrefixes),
     r2Usage(env, otherPrefixes),
@@ -1456,6 +2746,35 @@ export async function onRequest(context: Context): Promise<Response> {
     if (method === 'GET' && path.startsWith('/api/images/')) {
       const key = decodeURIComponent(path.slice('/api/images/'.length));
       if (!key || key.includes('..')) return fail(400, 'bad image key');
+      // Studio uploads (studio/…) are private until approved: public
+      // only when a published artwork/room references the key,
+      // otherwise the owning artist or the admin, with no-store.
+      let studioPrivate = false;
+      if (key.startsWith('studio/')) {
+        await ensureStudioTables(env);
+        const refs = await env.DB.prepare(
+          `SELECT a.id AS artist_id, a.is_published, 1 AS is_public_ref
+             FROM artworks w JOIN artists a ON a.id = w.artist_id WHERE w.image_key = ?
+           UNION ALL
+           SELECT id AS artist_id, is_published, 1 AS is_public_ref FROM artists WHERE photo_key = ?
+           UNION ALL
+           SELECT s.artist_id, a.is_published,
+                  CASE WHEN s.status = 'published' THEN 1 ELSE 0 END AS is_public_ref
+             FROM studio_artworks s JOIN artists a ON a.id = s.artist_id WHERE s.image_key = ?
+           UNION ALL
+           SELECT r.artist_id, a.is_published, 0 AS is_public_ref
+             FROM studio_requests r JOIN artists a ON a.id = r.artist_id WHERE r.image_key = ?`,
+        ).bind(key, key, key, key)
+          .all<{ artist_id: string; is_published: number; is_public_ref: number }>();
+        if (!refs.results.length) return fail(404, 'image not found');
+        const isPublic = refs.results.some((r) => r.is_public_ref === 1 && r.is_published === 1);
+        if (!isPublic) {
+          studioPrivate = true;
+          const viewer = await currentUser(request, env);
+          const owns = viewer !== null && refs.results.some((r) => r.artist_id === viewer.artist_id);
+          if (!viewer || (viewer.role !== 'admin' && !owns)) return fail(404, 'image not found');
+        }
+      }
       // Uploaded images of a hidden room must not leak by direct URL:
       // only the admin or the owning artist may fetch them.
       const owner = await env.DB.prepare(
@@ -1472,11 +2791,12 @@ export async function onRequest(context: Context): Promise<Response> {
       }
       // A key no artwork/artist references anymore (photo removed or
       // replaced) must not keep serving from storage by direct URL.
-      if (!owner) return fail(404, 'image not found');
+      // Private studio keys were already authorized above.
+      if (!owner && !studioPrivate) return fail(404, 'image not found');
       // Artist profile photos are small and can be removed/hidden at any
       // time: never let a shared cache keep serving them afterwards.
       // Artwork images keep immutable caching (keys change on replace).
-      const imageCacheControl = key.startsWith('artists/')
+      const imageCacheControl = studioPrivate || key.startsWith('artists/')
         ? 'no-store'
         : 'public, max-age=31536000, immutable';
       if (env.IMAGES) {
@@ -1486,6 +2806,7 @@ export async function onRequest(context: Context): Promise<Response> {
             headers: {
               'content-type': object.httpMetadata?.contentType ?? 'application/octet-stream',
               'cache-control': imageCacheControl,
+              'x-content-type-options': 'nosniff',
             },
           });
         }
@@ -1497,6 +2818,7 @@ export async function onRequest(context: Context): Promise<Response> {
             headers: {
               'content-type': metadata?.contentType ?? 'application/octet-stream',
               'cache-control': imageCacheControl,
+              'x-content-type-options': 'nosniff',
             },
           });
         }
@@ -1614,6 +2936,35 @@ export async function onRequest(context: Context): Promise<Response> {
     if (method !== 'GET' && !csrfOk(request)) return fail(403, 'csrf check failed');
     const isAdmin = user.role === 'admin';
     const canEditRoom = (artistId: string) => isAdmin || user.artist_id === artistId;
+
+    // ---- studio mode (moderated preview) ------------------------------
+    if (method === 'GET' && path === '/api/studio') {
+      try {
+        return json(await studioState(env, user));
+      } catch (error) {
+        if (error instanceof StudioHttpError) return fail(error.status, error.message);
+        throw error;
+      }
+    }
+    if (method === 'POST' && path === '/api/studio/state') {
+      return studioSync(request, env, user);
+    }
+    if (method === 'POST' && path === '/api/studio/nft-acceptance') {
+      return studioNftAcceptance(request, env, user);
+    }
+    const studioImageMatch = path.match(/^\/api\/studio\/image\/(?:(artwork|request)\/)?([^/]+)$/);
+    if (method === 'GET' && studioImageMatch) {
+      return studioImage(env, user, studioImageMatch[1] ?? 'request', decodeURIComponent(studioImageMatch[2]));
+    }
+    // Moderation bypass guard (preview only): artists must go through
+    // studio requests instead of the legacy direct-edit endpoints.
+    if (env.STUDIO_MODERATION === '1' && user.role === 'artist') {
+      const directArtwork = (method === 'POST' && path === '/api/artworks') ||
+        ((method === 'PATCH' || method === 'DELETE') && /^\/api\/artworks\/[^/]+$/.test(path));
+      const directRoom = (method === 'PATCH' && /^\/api\/artists\/[^/]+$/.test(path)) ||
+        ((method === 'POST' || method === 'DELETE') && /^\/api\/artists\/[^/]+\/photo$/.test(path));
+      if (directArtwork || directRoom) return fail(403, 'use studio requests');
+    }
 
     // ---- artists / rooms ---------------------------------------------
     if (method === 'POST' && path === '/api/artists') {

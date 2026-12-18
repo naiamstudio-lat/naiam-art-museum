@@ -1,6 +1,5 @@
 import { language, type Language } from '../i18n/language';
 import type { ArtistRoom } from '../data/artists';
-import { isStudioPreview, loadStudioState, previewCatalog } from '../studio/previewState';
 
 /** Una tappa della visita guidata: un dettaglio del quadro su cui la camera si avvicina. */
 export interface TourStop {
@@ -82,10 +81,8 @@ export interface MuseumCatalog {
  * instead of resurrecting demo rooms the admin hid.
  */
 export async function loadCatalog(): Promise<MuseumCatalog> {
-  // Development preview (nft.vanguardiart.com): the real museum from
-  // main, fed by a local catalog. Production D1/KV is never read or
-  // written from the preview host.
-  if (isStudioPreview()) return previewCatalog(loadStudioState());
+  // Always the real catalog API, on every host (including
+  // nft.vanguardiart.com): there is no local/preview catalog branch.
   const previewId = new URLSearchParams(window.location.search).get('preview');
   const query = previewId ? `?preview=${encodeURIComponent(previewId)}` : '';
   const response = await fetch(`${import.meta.env.BASE_URL}api/catalog${query}`, {

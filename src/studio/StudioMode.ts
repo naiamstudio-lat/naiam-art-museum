@@ -5,18 +5,23 @@ import { language, onLanguageChange } from '../i18n/language';
 import type { RoomManager } from '../rooms/RoomManager';
 import type { WallId } from '../scene/Room';
 import {
-  loadStudioState,
-  saveStudioState,
+  fetchStudioState,
+  logoutStudioSession,
+  recordNftAcceptance,
+  saveStudioStateRemote,
+  StudioApiError,
   studioImageUrl,
   STUDIO_REOPEN_KEY,
   type NftIntent,
   type StudioArtwork,
   type StudioRequest,
+  type StudioRole,
+  type StudioSession,
   type StudioState,
 } from './previewState';
 import './studio.css';
 
-type Role = 'artist' | 'platform';
+type Role = StudioRole;
 type View = 'room' | 'works' | 'requests';
 
 interface StudioModeOptions {
@@ -25,6 +30,10 @@ interface StudioModeOptions {
   camera: THREE.Camera;
   controls: PlayerControls;
   rooms: RoomManager;
+  /** Real signed-in session; the role is fixed for the whole visit. */
+  session: StudioSession;
+  /** Authoritative state already loaded from GET /api/studio. */
+  initialState: StudioState;
   onActivate?: () => void;
 }
 
@@ -47,7 +56,7 @@ const PLATFORM_RECIPIENT = '0xe3a21623c5ADC02D184996a7E0ee17d1d0799645';
 const COPY = {
   es: {
     artist: 'Vista artista', platform: 'Vista plataforma', room: 'Sala', works: 'Obras', requests: 'Solicitudes',
-    share: 'Compartir', exit: 'Salir', published: 'Publicada', changeReview: 'Cambio en revisión', inReview: 'En revisión',
+    share: 'Compartir', exit: 'Salir', logout: 'Cerrar sesión', published: 'Publicada', changeReview: 'Cambio en revisión', inReview: 'En revisión',
     draft: 'Borrador', rejected: 'Rechazada', empty: 'Marco libre · agregar obra', esc: 'Esc cierra el popup · Salir vuelve a visitante',
     welcome: 'Modo estudio dentro de tu sala. Tocá una obra o el marco libre para empezar.',
     platformWelcome: 'Vista plataforma: aprobá solicitudes con la obra en contexto de sala.',
@@ -55,7 +64,7 @@ const COPY = {
   },
   en: {
     artist: 'Artist view', platform: 'Platform view', room: 'Room', works: 'Artworks', requests: 'Requests',
-    share: 'Share', exit: 'Exit', published: 'Published', changeReview: 'Change in review', inReview: 'In review',
+    share: 'Share', exit: 'Exit', logout: 'Log out', published: 'Published', changeReview: 'Change in review', inReview: 'In review',
     draft: 'Draft', rejected: 'Rejected', empty: 'Free frame · add artwork', esc: 'Esc closes the popup · Exit returns to visitor view',
     welcome: 'Studio mode inside your room. Tap an artwork or the free frame to start.',
     platformWelcome: 'Platform view: approve requests with the artwork in room context.',
@@ -73,19 +82,26 @@ async function sha256(text: string): Promise<string> {
 }
 
 /**
- * Studio mode inside the real museum (preview only).
+ * Studio mode inside the real museum, for a real signed-in session.
  *
- * Visitor entry is unchanged from main. Activating studio mode adds a
- * floating dock, projected status chips and a free 3D frame over the
- * same room; creating or editing opens popups without leaving the
- * scene. Approving a request reloads the preview so the published
- * catalog, room layout and title panel rebuild exactly as main would.
+ * Visitor entry is unchanged: without a session this class is never
+ * instantiated. The role comes from the session (artist account =
+ * artist, platform account = platform) and cannot be switched in the
+ * UI. Every edit is persisted to the server (POST /api/studio/state,
+ * debounced and queued) and the authoritative response replaces the
+ * local state. Approving a request reloads the museum so the
+ * published catalog, room layout and title panel rebuild from the API.
  */
 export class StudioMode {
   active = false;
-  private role: Role = 'artist';
+  private readonly role: Role;
   private view: View = 'room';
-  private readonly state: StudioState = loadStudioState();
+  private state: StudioState;
+  private saveTimer: number | undefined;
+  private saveInFlight: Promise<boolean> | null = null;
+  private saveQueued = false;
+  private saveDirty = false;
+  private readonly acceptedHashes = new Set<string>();
   private readonly root: HTMLDivElement;
   private readonly rolesEl: HTMLDivElement;
   private readonly dockEl: HTMLElement;
@@ -107,13 +123,14 @@ export class StudioMode {
 
   constructor(options: StudioModeOptions) {
     this.options = options;
+    this.role = options.session.role;
+    this.state = options.initialState;
     this.root = document.createElement('div');
     this.root.className = 'vg-studio';
     this.root.hidden = true;
     this.root.innerHTML = `
-      <div class="vg-studio__roles" role="tablist" aria-label="Studio view">
-        <button type="button" data-role="artist"></button>
-        <button type="button" data-role="platform"></button>
+      <div class="vg-studio__roles" aria-label="Studio view">
+        <button type="button" class="on" data-role-indicator style="cursor:default" aria-disabled="true"></button>
       </div>
       <div class="vg-studio__chips"></div>
       <section class="vg-studio__sheet hidden"></section>
@@ -123,6 +140,7 @@ export class StudioMode {
         <button type="button" data-view="requests"></button>
         <button type="button" data-action="share"></button>
         <button type="button" data-action="exit"></button>
+        <button type="button" data-action="logout"></button>
       </nav>
       <div class="vg-studio__esc"></div>
       <div class="vg-studio__toast hidden" role="status"></div>
@@ -139,16 +157,15 @@ export class StudioMode {
     this.ghostRoot.visible = false;
     options.scene.add(this.ghostRoot);
 
-    this.rolesEl.addEventListener('click', (event) => {
-      const role = (event.target as HTMLElement).closest<HTMLElement>('[data-role]')?.dataset.role as Role | undefined;
-      if (role) this.setRole(role);
-    });
+    // The role indicator is display-only: the role is fixed by the
+    // signed-in session and there is no way to switch it from here.
     this.dockEl.addEventListener('click', (event) => {
       const target = (event.target as HTMLElement).closest<HTMLElement>('button');
       if (!target) return;
       if (target.dataset.view) this.setView(target.dataset.view as View);
       else if (target.dataset.action === 'share') this.openShare();
       else if (target.dataset.action === 'exit') this.deactivate();
+      else if (target.dataset.action === 'logout') void this.logout();
     });
     document.addEventListener('keydown', (event) => {
       if (!this.active || event.key !== 'Escape') return;
@@ -169,14 +186,16 @@ export class StudioMode {
     return COPY[language()];
   }
 
-  /** After the museum loads: restore studio mode if an approval reload asked for it. */
+  /** After the museum loads: restore studio mode if an approval reload
+   *  asked for it. Only view/artwork/toast are restored — never a role:
+   *  the role always comes from the current session. */
   museumReady(): void {
     try {
       const raw = sessionStorage.getItem(STUDIO_REOPEN_KEY);
       if (!raw) return;
       sessionStorage.removeItem(STUDIO_REOPEN_KEY);
-      const reopen = JSON.parse(raw) as { role?: Role; view?: View; artworkId?: string; toast?: string };
-      this.activate(reopen.role ?? 'artist', false);
+      const reopen = JSON.parse(raw) as { view?: View; artworkId?: string; toast?: string };
+      this.activate(false);
       if (reopen.view) this.setView(reopen.view);
       if (reopen.artworkId) this.openArtwork(reopen.artworkId);
       if (reopen.toast) this.toast(reopen.toast);
@@ -185,18 +204,19 @@ export class StudioMode {
     }
   }
 
-  activate(role: Role = 'artist', announce = true): void {
+  activate(announce = true): void {
     this.options.onActivate?.();
     this.active = true;
     this.root.hidden = false;
     this.ghostRoot.visible = true;
-    this.role = role;
-    this.view = role === 'platform' ? 'requests' : 'room';
+    this.view = this.role === 'platform' ? 'requests' : 'room';
     this.placedForRoom = -1;
     this.renderChrome();
     this.setView(this.view);
     this.options.controls.enabled = this.view === 'room' && !this.overlayEl.innerHTML;
-    if (announce) this.toast(role === 'platform' ? this.copy().platformWelcome : this.copy().artistWelcome);
+    if (announce) {
+      this.toast(this.role === 'platform' ? this.copy().platformWelcome : this.copy().artistWelcome);
+    }
   }
 
   deactivate(): void {
@@ -214,7 +234,7 @@ export class StudioMode {
 
   /** Tap on the free frame or a studio-only ghost frame. */
   handleSceneTap(pointer: THREE.Vector2): boolean {
-    if (!this.active || this.isPopupOpen) return false;
+    if (!this.active || this.isPopupOpen || !this.canEditCurrentRoom()) return false;
     const raycaster = new THREE.Raycaster();
     this.options.camera.updateMatrixWorld();
     raycaster.setFromCamera(pointer, this.options.camera);
@@ -240,12 +260,144 @@ export class StudioMode {
     this.projectChips();
   }
 
+  /**
+   * Whether studio editing surfaces (chips, ghost frames) belong in the
+   * room the visitor is standing in: the platform role, or the artist
+   * in their own room. An artist in someone else's room gets no chips,
+   * no ghost frames and no scene editing there. When the server state
+   * names its room, the surfaces stay scoped to that room.
+   */
+  private canEditCurrentRoom(): boolean {
+    const room = this.options.rooms.current;
+    if (!room) return false;
+    if (this.state.room.id && room.artist.id !== this.state.room.id) return false;
+    if (this.role === 'platform') return true;
+    const artistId = this.options.session.artistId;
+    return artistId !== null && room.artist.id === artistId;
+  }
+
+  /**
+   * Persist the state on the server. Calls are debounced and queued:
+   * edits made while a save is in flight trigger one follow-up save
+   * with the latest state, never parallel writes. Uploaded images go
+   * as data URLs inside the state; the server stores them and the
+   * authoritative response (real URLs) replaces the local state.
+   */
   private save(): void {
-    if (!saveStudioState(this.state)) {
-      this.toast(language() === 'es'
-        ? 'La imagen es muy pesada para guardar en este navegador. Probá con una más liviana.'
-        : 'That image is too large to store in this browser. Try a lighter one.');
+    this.saveDirty = true;
+    window.clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => {
+      this.saveTimer = undefined;
+      void this.flushSave();
+    }, 300);
+  }
+
+  /** Send any pending save now; resolves false when the server refused. */
+  private flushSave(): Promise<boolean> {
+    window.clearTimeout(this.saveTimer);
+    this.saveTimer = undefined;
+    if (this.saveInFlight) {
+      if (this.saveDirty) this.saveQueued = true;
+      return this.saveInFlight;
     }
+    if (!this.saveDirty) return Promise.resolve(true);
+    this.saveInFlight = (async (): Promise<boolean> => {
+      let ok = true;
+      do {
+        this.saveQueued = false;
+        this.saveDirty = false;
+        const snapshot = JSON.parse(JSON.stringify(this.state)) as StudioState;
+        try {
+          const authoritative = await saveStudioStateRemote(snapshot);
+          this.applyAuthoritativeState(authoritative);
+          ok = true;
+          if (this.active) this.refreshStudioScene();
+        } catch (error) {
+          ok = false;
+          await this.handleSaveError(error);
+        }
+      } while (this.saveQueued);
+      return ok;
+    })().finally(() => {
+      this.saveInFlight = null;
+    });
+    return this.saveInFlight;
+  }
+
+  private async handleSaveError(error: unknown): Promise<void> {
+    const es = language() === 'es';
+    this.toast(es
+      ? 'No se pudo guardar en el servidor. Revisá tu conexión e intentá de nuevo.'
+      : 'Could not save to the server. Check your connection and try again.');
+    if (error instanceof StudioApiError && (error.status === 401 || error.status === 403)) {
+      // Session expired or no longer authorized: reload the state from
+      // the server; if that is refused too, fall back to a clean
+      // visitor reload (no session, no studio button).
+      try {
+        const remote = await fetchStudioState();
+        this.applyAuthoritativeState(remote.state);
+        if (this.active) this.refreshStudioScene();
+      } catch {
+        this.clearStudioStorage();
+        location.reload();
+      }
+    }
+  }
+
+  /**
+   * Replace the local state with the authoritative server state, in
+   * place: artwork/request objects keep their identity so popups that
+   * captured one keep editing the live object, while every field
+   * (including image URLs the server stored) becomes the server's.
+   */
+  private applyAuthoritativeState(next: StudioState): void {
+    Object.assign(this.state.room, next.room);
+    const reconcile = <T extends { id: string }>(current: T[], incoming: T[]): void => {
+      const byId = new Map(current.map((item) => [item.id, item]));
+      const merged = incoming.map((item) => {
+        const existing = byId.get(item.id);
+        if (existing) {
+          Object.assign(existing, item);
+          return existing;
+        }
+        return item;
+      });
+      current.splice(0, current.length, ...merged);
+    };
+    reconcile(this.state.artworks, next.artworks);
+    reconcile(this.state.requests, next.requests);
+  }
+
+  private clearStudioStorage(): void {
+    for (const storage of [localStorage, sessionStorage]) {
+      try {
+        for (let index = storage.length - 1; index >= 0; index -= 1) {
+          const key = storage.key(index);
+          if (key?.startsWith('vg-studio-')) storage.removeItem(key);
+        }
+      } catch {
+        // Storage blocked: the reload still lands as a visitor.
+      }
+    }
+  }
+
+  /** Dock "Cerrar sesión": flush pending edits, end the real session,
+   *  drop every vg-studio-* local trace and reload as a visitor. */
+  private async logout(): Promise<void> {
+    await this.flushSave();
+    try {
+      await logoutStudioSession();
+    } catch (error) {
+      if (!(error instanceof StudioApiError && error.status === 401)) {
+        this.toast(language() === 'es'
+          ? 'No se pudo cerrar la sesión. Intentá de nuevo.'
+          : 'Could not log out. Please try again.');
+        return;
+      }
+      // 401: the session is already gone; continue to the clean reload.
+    }
+    this.clearStudioStorage();
+    location.reload();
   }
 
   private artwork(id: string): StudioArtwork | undefined {
@@ -274,11 +426,9 @@ export class StudioMode {
 
   private renderChrome(): void {
     const copy = this.copy();
-    this.rolesEl.querySelector('[data-role="artist"]')!.textContent = copy.artist;
-    this.rolesEl.querySelector('[data-role="platform"]')!.textContent = copy.platform;
-    this.rolesEl.querySelectorAll('[data-role]').forEach((button) => {
-      button.classList.toggle('on', (button as HTMLElement).dataset.role === this.role);
-    });
+    // Fixed-role indicator only; it is not a switch.
+    this.rolesEl.querySelector('[data-role-indicator]')!.textContent =
+      this.role === 'platform' ? copy.platform : copy.artist;
     const labels: Record<View, string> = { room: copy.room, works: copy.works, requests: copy.requests };
     this.dockEl.querySelectorAll('[data-view]').forEach((button) => {
       const view = (button as HTMLElement).dataset.view as View;
@@ -288,6 +438,7 @@ export class StudioMode {
     });
     this.dockEl.querySelector('[data-action="share"]')!.textContent = copy.share;
     this.dockEl.querySelector('[data-action="exit"]')!.textContent = copy.exit;
+    this.dockEl.querySelector('[data-action="logout"]')!.textContent = copy.logout;
     this.escEl.textContent = copy.esc;
   }
 
@@ -295,14 +446,6 @@ export class StudioMode {
     return this.role === 'platform'
       ? this.state.requests.filter((request) => request.status === 'review').length
       : this.state.requests.filter((request) => request.status !== 'review' && !request.seen).length;
-  }
-
-  private setRole(role: Role): void {
-    this.role = role;
-    this.closeOverlay();
-    this.renderChrome();
-    this.setView(role === 'platform' ? 'requests' : 'room');
-    this.toast(role === 'platform' ? this.copy().platformWelcome : this.copy().artistWelcome);
   }
 
   private setView(view: View): void {
@@ -416,7 +559,7 @@ export class StudioMode {
     }
     const room = this.options.rooms.current;
     const roomObject = room ? this.options.rooms.roomOf(room.index) : null;
-    if (!room || !roomObject) return;
+    if (!room || !roomObject || !this.canEditCurrentRoom()) return;
     const slots = this.freeSlots();
     const unpublished = this.state.artworks.filter((artwork) => artwork.status !== 'published');
     const placements: { kind: 'empty' | 'ghost'; artwork?: StudioArtwork }[] = [
@@ -446,7 +589,7 @@ export class StudioMode {
   private rebuildChips(): void {
     this.chipsEl.replaceChildren();
     this.chipEls.clear();
-    if (!this.active) return;
+    if (!this.active || !this.canEditCurrentRoom()) return;
     const addChip = (key: string, label: string, cls: string, onClick: () => void) => {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -604,6 +747,7 @@ export class StudioMode {
   }
 
   private openCreate(): void {
+    if (this.role !== 'artist') return;
     this.artworkForm(null, true);
   }
 
@@ -705,16 +849,24 @@ export class StudioMode {
   }
 
   private refreshStudioScene(): void {
+    // Preserve sheet scroll: an authoritative-state refresh after an
+    // async save must not yank the artist back to the top on mobile.
+    const sheetScroll = this.sheetEl.scrollTop;
     this.rebuildGhostFrames();
     this.rebuildChips();
     this.renderChrome();
     if (this.view === 'works') this.renderWorks();
     if (this.view === 'requests') this.renderRequests();
+    this.sheetEl.scrollTop = sheetScroll;
   }
 
-  openArtwork(id: string): void {
+  /** Open a studio artwork popup. Returns false when the artwork is not
+   *  part of this session's room (e.g. an artist tapping a painting in
+   *  someone else's room), so the caller can fall back to the normal
+   *  visitor detail instead of swallowing the tap. */
+  openArtwork(id: string): boolean {
     const artwork = this.artwork(id);
-    if (!artwork) return;
+    if (!artwork) return false;
     const es = language() === 'es';
     const [chip] = this.chipFor(artwork);
     const approved = artwork.status === 'published';
@@ -761,7 +913,7 @@ export class StudioMode {
       this.overlayEl.querySelector('#vg-act-sold')!.addEventListener('click', () => {
         artwork.sold = !artwork.sold;
         this.save();
-        this.reloadReopening({ role: 'artist', view: 'room', artworkId: artwork.id, toast: artwork.sold
+        void this.reloadReopening({ view: 'room', artworkId: artwork.id, toast: artwork.sold
           ? (es ? 'Obra marcada como vendida.' : 'Artwork marked as sold.')
           : (es ? 'Sello de vendida retirado.' : 'Sold stamp removed.') });
       });
@@ -783,9 +935,19 @@ export class StudioMode {
         this.setView('requests');
       });
     }
+    return true;
   }
 
-  private reloadReopening(reopen: { role: Role; view: View; artworkId?: string; toast?: string }): void {
+  /** Reload so the real catalog rebuilds (approval, sold stamp), but
+   *  only after the edit is safely persisted on the server. If the
+   *  save was refused, stay put with the error toast instead of
+   *  reloading the change away. The reopen marker carries no role. */
+  private async reloadReopening(reopen: { view: View; artworkId?: string; toast?: string }): Promise<void> {
+    if (!(await this.flushSave())) {
+      this.closeOverlay();
+      this.refreshStudioScene();
+      return;
+    }
     try {
       sessionStorage.setItem(STUDIO_REOPEN_KEY, JSON.stringify(reopen));
     } catch {
@@ -796,7 +958,10 @@ export class StudioMode {
 
   private openShare(): void {
     const es = language() === 'es';
-    const url = 'https://vanguardiart.com/room/el-despertar-ikira';
+    const slug = this.state.room.slug;
+    const url = slug
+      ? `https://nft.vanguardiart.com/room/${encodeURIComponent(slug)}`
+      : 'https://nft.vanguardiart.com/';
     const text = es
       ? `Te invito a mi sala «${this.state.room.title}» en Vanguardiart, museo virtual 3D: ${url}`
       : `Visit my room “${this.state.room.title}” in Vanguardiart, a 3D virtual museum: ${url}`;
@@ -805,8 +970,8 @@ export class StudioMode {
         <div class="vg-studio__eyebrow">${es ? 'Compartir sala' : 'Share room'}</div>
         <h2>${es ? 'Tu sala, tu link' : 'Your room, your link'}</h2>
         <p class="vg-studio__sub">${es
-          ? `Link directo a «${esc(this.state.room.title)}» de ${esc(this.state.room.artist)}. En la preview el link apunta a la sala real ya publicada.`
-          : `Direct link to “${esc(this.state.room.title)}” by ${esc(this.state.room.artist)}. In the preview it points to the real published room.`}</p>
+          ? `Link directo a «${esc(this.state.room.title)}» de ${esc(this.state.room.artist)}.`
+          : `Direct link to “${esc(this.state.room.title)}” by ${esc(this.state.room.artist)}.`}</p>
         <label class="vg-studio__label" for="vg-share-url">${es ? 'Link de la sala' : 'Room link'}</label>
         <input type="text" id="vg-share-url" readonly value="${url}">
         <div class="vg-studio__btnrow">
@@ -840,6 +1005,7 @@ export class StudioMode {
   }
 
   private openRoomEdit(): void {
+    if (this.role !== 'artist') return;
     const es = language() === 'es';
     const room = this.state.room;
     this.formImg = room.photo || '';
@@ -956,7 +1122,7 @@ export class StudioMode {
         <h2>${es ? 'Cola de aprobación' : 'Approval queue'}</h2>
         <p class="vg-studio__sub">${queue.length
           ? (es ? `${queue.length} solicitud(es) esperando. Cada obra se revisa colgada en contexto de sala, no en una tabla.` : `${queue.length} request(s) waiting. Each artwork is reviewed hanging in room context, not in a table.`)
-          : (es ? 'No hay solicitudes en revisión. Creá una obra desde la vista artista y volvé acá para aprobarla.' : 'No requests in review. Create an artwork from the artist view and come back here to approve it.')}</p>
+          : (es ? 'No hay solicitudes en revisión. Cuando un artista envíe una obra o un cambio, va a aparecer acá para aprobarlo.' : 'No requests in review. When an artist submits an artwork or a change, it will appear here for approval.')}</p>
         ${queue.map((request) => `
           <button type="button" class="vg-studio__req" data-review="${esc(request.id)}">
             <img src="${esc(this.requestImage(request))}" alt="">
@@ -969,10 +1135,17 @@ export class StudioMode {
         element.addEventListener('click', () => this.openReview((element as HTMLElement).dataset.review!));
       });
     } else {
+      // Mark decisions as seen, but only persist when something
+      // actually changed — rendering must never trigger a save loop
+      // with the authoritative-state refresh.
+      let seenChanged = false;
       this.state.requests.forEach((request) => {
-        if (request.status !== 'review') request.seen = true;
+        if (request.status !== 'review' && !request.seen) {
+          request.seen = true;
+          seenChanged = true;
+        }
       });
-      this.save();
+      if (seenChanged) this.save();
       const drafts = this.state.artworks.filter((artwork) => artwork.status === 'draft');
       this.sheetEl.innerHTML = `
         <div class="vg-studio__eyebrow">${es ? 'Solicitudes' : 'Requests'}</div>
@@ -1062,9 +1235,9 @@ export class StudioMode {
           artwork.note = '';
         }
         this.save();
-        // Rebuild the real museum with the newly published catalog.
-        this.reloadReopening({
-          role: 'platform',
+        // Rebuild the real museum with the newly published catalog,
+        // once the approval is persisted on the server.
+        void this.reloadReopening({
           view: 'requests',
           toast: es
             ? 'Aprobado. Ya está colgado en la sala real y el NFT quedó habilitado para el artista.'
@@ -1196,6 +1369,8 @@ export class StudioMode {
     this.overlayEl.querySelector('[data-back-room]')!.addEventListener('click', () => this.closeOverlay());
     const el = <T extends HTMLElement>(id: string) => this.overlayEl.querySelector<T>(`#${id}`)!;
     const accepted = () => {
+      if (!this.nftCtx?.contractHash) return false;
+      if (this.acceptedHashes.has(this.nftCtx.contractHash)) return true;
       try {
         return (JSON.parse(localStorage.getItem('vg-studio-acceptances') ?? '[]') as { hash: string }[])
           .some((entry) => entry.hash === this.nftCtx?.contractHash);
@@ -1242,16 +1417,34 @@ export class StudioMode {
           return this.toast(es ? 'Firma rechazada en la wallet.' : 'Signature rejected in the wallet.');
         }
       }
+      // The acceptance is recorded on the server first; the local copy
+      // is only a cache for the mint gate. If the server refuses, the
+      // acceptance does not count and minting stays blocked.
+      try {
+        await recordNftAcceptance({
+          artworkId: artwork.id,
+          model: el<HTMLSelectElement>('vg-n-model').value,
+          contractHash: this.nftCtx.contractHash,
+          contractText: this.nftCtx.contractText,
+          wallet: this.account,
+          signature,
+        });
+      } catch {
+        return this.toast(es
+          ? 'No se pudo registrar la aceptación en el servidor. Sin aceptación registrada no hay mint.'
+          : 'Could not record the acceptance on the server. No recorded acceptance, no mint.');
+      }
+      this.acceptedHashes.add(this.nftCtx.contractHash);
       try {
         const entries = JSON.parse(localStorage.getItem('vg-studio-acceptances') ?? '[]');
         entries.push({ at: new Date().toISOString(), hash: this.nftCtx.contractHash, account: this.account, signature, artwork: artwork.id });
         localStorage.setItem('vg-studio-acceptances', JSON.stringify(entries));
       } catch {
-        // Acceptance still counts for this session via the toast below.
+        // Cache only: the server record above is what counts.
       }
       this.toast(signature
-        ? (es ? 'Aceptación firmada con tu wallet.' : 'Acceptance signed with your wallet.')
-        : (es ? 'Aceptación registrada localmente.' : 'Acceptance recorded locally.'));
+        ? (es ? 'Aceptación firmada con tu wallet y registrada.' : 'Acceptance signed with your wallet and recorded.')
+        : (es ? 'Aceptación registrada.' : 'Acceptance recorded.'));
     });
     el('vg-n-connect').addEventListener('click', async () => {
       const ethereum = (window as any).ethereum;

@@ -30,11 +30,57 @@ import { RoomMap } from './ui/RoomMap';
 import { createFollowLink, PRIMARY_SOCIAL } from './ui/SocialLinks';
 import { Toast } from './ui/Toast';
 import { ArtworkViewer } from './viewer/ArtworkViewer';
-import { isStudioPreview } from './studio/previewState';
+import {
+  fetchStudioState,
+  isStudioPreview,
+  type StudioRemote,
+  type StudioSession,
+} from './studio/previewState';
 import { StudioMode } from './studio/StudioMode';
 
 const container = document.querySelector<HTMLElement>('#app');
 if (!container) throw new Error('Elemento #app non trovato in index.html');
+
+/**
+ * Real signed-in session (GET /api/me), fetched in parallel with scene
+ * setup and the catalog. Visitors get a 401 and simply never see studio
+ * mode: no button, no chips, no dock. Only an artist account with an
+ * assigned room, or the platform account, unlocks it — the host and
+ * query parameters never grant access.
+ */
+interface MuseumSession {
+  role: 'admin' | 'artist';
+  artistId: string | null;
+  email: string;
+}
+
+async function loadSession(): Promise<MuseumSession | null> {
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}api/me`, {
+      headers: { accept: 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!response.ok) return null;
+    const data: unknown = await response.json().catch(() => null);
+    if (typeof data !== 'object' || data === null) return null;
+    const user = (data as { user?: unknown }).user;
+    if (typeof user !== 'object' || user === null) return null;
+    const fields = user as Record<string, unknown>;
+    if (fields.role !== 'admin' && fields.role !== 'artist') return null;
+    return {
+      role: fields.role,
+      artistId: typeof fields.artistId === 'string' && fields.artistId ? fields.artistId : null,
+      email: typeof fields.email === 'string' ? fields.email : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+const sessionPromise = loadSession();
+let session: MuseumSession | null = null;
+let museumIsReady = false;
 
 const museum = new Museum(container);
 
@@ -94,8 +140,7 @@ header.innerHTML = `
   <p class="naiam-header__room" aria-live="polite"></p>
   <nav class="naiam-header__actions">
     <button type="button" class="naiam-header__button" data-action="artists"></button>
-    ${isStudioPreview() ? '<button type="button" class="naiam-header__button" data-action="studio"></button>' : ''}
-    <a class="naiam-header__button" data-action="panel" href="${import.meta.env.BASE_URL}panel"></a>
+    <a class="naiam-header__button" data-action="panel" href="${import.meta.env.BASE_URL}panel?next=/"></a>
     <button type="button" class="naiam-header__button" data-action="help">?</button>
   </nav>`;
 // "Follow us" pill first in the actions row; icon-only on phones so
@@ -110,8 +155,8 @@ container.append(header);
 // plus a one-time invitation card; both auto-expire after the event.
 const eventPromo = createEventPromo(container);
 
-// Development preview only: discreet testnet banner. The default entry
-// is the visitor museum, exactly like production.
+// nft.vanguardiart.com only: discreet testnet banner + noindex. The
+// banner is presentation; studio access comes from the real session.
 if (isStudioPreview()) {
   const banner = document.createElement('div');
   banner.className = 'vg-preview-banner';
@@ -302,7 +347,13 @@ async function createMuseum(): Promise<void> {
     ? plans.findIndex((plan) => plan.artist.slug === requestedRoomSlug)
     : -1;
   if (requestedRoomSlug && requestedIndex < 0) roomUnavailable = true;
-  const startIndex = requestedIndex >= 0 ? requestedIndex : 0;
+  // A signed-in artist lands in their own room when it is published
+  // (it is in the real catalog); a direct room link still wins.
+  const ownRoomIndex =
+    session?.role === 'artist' && session.artistId
+      ? plans.findIndex((plan) => plan.artist.id === session.artistId)
+      : -1;
+  const startIndex = requestedIndex >= 0 ? requestedIndex : ownRoomIndex >= 0 ? ownRoomIndex : 0;
   if (requestedIndex >= 0) {
     const artist = plans[requestedIndex].artist;
     const exhibition = artist.exhibitionTitle?.trim();
@@ -353,6 +404,7 @@ async function createMuseum(): Promise<void> {
 
   await rooms.enter(() => {}, startIndex);
   loading.remove();
+  museumIsReady = true;
   mobileOnboarding.maybeShow();
   eventPromo.museumReady();
   studio?.museumReady();
@@ -410,30 +462,65 @@ const viewer = new ArtworkViewer({ museum, controls, toast, parent: container, r
 // La mappa grande della sala va sopra tutto il resto dell'interfaccia.
 const roomMap = new RoomMap(container, controls);
 
-// Studio mode (preview host only): editing layer over the real room.
-// Visitor entry stays the default; the header button or Acceso opens it.
-const studio = isStudioPreview()
-  ? new StudioMode({
-      container,
-      scene: museum.scene,
-      camera: museum.camera,
-      controls,
-      rooms,
-      onActivate: () => {
-        eventPromo.dismissPopup();
-        if (viewer.isActive) viewer.exit();
-        help.hidden = true;
-        directory.hidden = true;
-      },
-    })
-  : null;
-header.querySelector('[data-action="studio"]')?.addEventListener('click', () => studio?.activate());
-if (studio) {
-  header.querySelector('[data-action="panel"]')!.addEventListener('click', (event) => {
-    event.preventDefault();
-    studio.activate();
+// Studio mode: editing layer over the real room, only for a real
+// signed-in session. The state is loaded from the API before the mode
+// (and its header button) exists at all; visitors and unauthorized
+// accounts never see the button, chips or dock. "Acceso" is always a
+// real link to the panel (with ?next=/ to return here after sign-in).
+let studio: StudioMode | null = null;
+
+async function initStudio(current: MuseumSession | null): Promise<void> {
+  if (!current) return;
+  const studioSession: StudioSession | null =
+    current.role === 'admin'
+      ? { role: 'platform', artistId: current.artistId, email: current.email }
+      : current.artistId
+        ? { role: 'artist', artistId: current.artistId, email: current.email }
+        : null;
+  if (!studioSession) return;
+  let remote: StudioRemote;
+  try {
+    remote = await fetchStudioState();
+  } catch (error) {
+    console.error('Studio mode unavailable:', error);
+    return;
+  }
+  // The API role must match the session role; on mismatch, stay a visitor.
+  if (remote.role !== studioSession.role) {
+    console.error('Studio mode unavailable: role mismatch');
+    return;
+  }
+  studio = new StudioMode({
+    container,
+    scene: museum.scene,
+    camera: museum.camera,
+    controls,
+    rooms,
+    session: studioSession,
+    initialState: remote.state,
+    onActivate: () => {
+      eventPromo.dismissPopup();
+      if (viewer.isActive) viewer.exit();
+      help.hidden = true;
+      directory.hidden = true;
+    },
   });
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'naiam-header__button';
+  button.dataset.action = 'studio';
+  button.addEventListener('click', () => studio?.activate());
+  const panelLink = header.querySelector('[data-action="panel"]')!;
+  panelLink.before(button);
+  renderChrome();
+  // The session/state may resolve after the museum already loaded.
+  if (museumIsReady) studio.museumReady();
 }
+
+void sessionPromise.then((current) => {
+  session = current;
+  return initStudio(current);
+});
 // Explicit tap/click only: the headphones badge starts the audio guide;
 // tapping the painting itself opens the close-up detail (description +
 // listen button), with no narration until the visitor taps listen.
@@ -441,9 +528,10 @@ controls.onTap = (pointer) => {
   if (studio?.active) {
     if (studio.handleSceneTap(pointer)) return true;
     const studioHit = pickArtworkPart(pointer, museum.camera, rooms.artworksRoot);
-    if (!studioHit) return false;
-    studio.openArtwork(artworkOf(studioHit.group).id);
-    return true;
+    // Own-room artwork: studio popup. Anything else (an artist in
+    // someone else's room) falls through to the visitor detail below:
+    // no editing surfaces there.
+    if (studioHit && studio.openArtwork(artworkOf(studioHit.group).id)) return true;
   }
   const hit = pickArtworkPart(pointer, museum.camera, rooms.artworksRoot);
   if (!hit) return false;
@@ -521,11 +609,14 @@ museum.start();
 // signed in), or one explicit preview room. No seed fallback — an empty
 // published set shows an honest empty state instead of hidden rooms.
 loadCatalog()
-  .then(({ artists, artworks, preview }) => {
+  .then(async ({ artists, artworks, preview }) => {
     artistRooms = artists;
     catalog = artworks;
     previewState = preview;
     renderChrome();
+    // Session was fetched in parallel; wait for it only to choose the
+    // spawn room (a signed-in artist starts in their own room).
+    session = await sessionPromise;
     if (artists.length === 0 || artworks.length === 0) {
       if (requestedRoomSlug) {
         roomUnavailable = true;

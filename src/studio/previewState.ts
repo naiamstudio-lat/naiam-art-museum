@@ -1,17 +1,17 @@
-import type { Artwork } from '../artworks/artworksData';
-import type { ArtistRoom } from '../data/artists';
-
 /**
- * Local-only state for the nft.vanguardiart.com development preview.
+ * Studio-mode state and its real backend API.
  *
- * The preview is the real museum from main, fed with a local catalog
- * instead of the production API. Studio edits, review requests and NFT
- * records live in this browser only: nothing here writes production
- * D1/KV and no mainnet is involved.
+ * The state is authoritative on the server (GET/POST /api/studio*,
+ * scoped by the signed-in session: an artist only ever receives and
+ * writes their own room, the platform role reviews requests). Nothing
+ * here seeds, fabricates or persists state in the browser: images the
+ * artist uploads travel as data URLs inside the state and the server
+ * stores them (KV), returning the authoritative state with real URLs.
  */
 export type StudioArtworkStatus = 'published' | 'review' | 'draft' | 'rejected';
 export type StudioRequestStatus = 'review' | 'approved' | 'rejected' | 'changes';
 export type NftIntent = 'none' | 'certificate' | 'license';
+export type StudioRole = 'artist' | 'platform';
 
 export interface StudioArtwork {
   id: string;
@@ -42,197 +42,213 @@ export interface StudioRequest {
 }
 
 export interface StudioState {
-  room: { title: string; artist: string; bio: string; photo: string };
+  room: { id?: string; slug?: string | null; title: string; artist: string; bio: string; photo: string };
   artworks: StudioArtwork[];
   requests: StudioRequest[];
 }
 
-export const STUDIO_STORE_KEY = 'vg-studio-preview-v2';
+/** The signed-in session as studio mode sees it: role is fixed by the
+ *  server session (admin account = platform, artist account = artist)
+ *  and can never be switched from the UI. */
+export interface StudioSession {
+  role: StudioRole;
+  artistId: string | null;
+  email: string;
+}
+
+export interface StudioRemote {
+  role: StudioRole;
+  state: StudioState;
+}
+
+export interface NftAcceptancePayload {
+  artworkId: string;
+  model: string;
+  contractHash: string;
+  contractText: string;
+  wallet: string | null;
+  signature: string | null;
+}
+
+/** Session-scoped reopen marker (view/artwork/toast only, never a role)
+ *  used across the reload that rebuilds the published catalog. */
 export const STUDIO_REOPEN_KEY = 'vg-studio-reopen-v1';
-export const PREVIEW_ARTIST_ID = 'ivan-faleschini';
 
-/** True on the development preview host, or with ?studioPreview=1 locally. */
+/** True only on the nft.vanguardiart.com host (preview banner). This is
+ *  presentation only: studio access always comes from the real session,
+ *  never from the host or a query parameter. */
 export function isStudioPreview(): boolean {
-  return (
-    location.hostname === 'nft.vanguardiart.com' ||
-    new URLSearchParams(location.search).get('studioPreview') === '1'
-  );
+  return location.hostname === 'nft.vanguardiart.com';
 }
 
-function seed(): StudioState {
-  return {
-    room: {
-      title: 'El despertar Ikira',
-      artist: 'Iván Faleschini',
-      bio: 'Pintura sobre papel y lienzo. Una sala sobre tormentas, mareas y guardianes.',
-      photo: 'studio-preview/ivan-photo.jpg',
+export class StudioApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'StudioApiError';
+    this.status = status;
+  }
+}
+
+const apiUrl = (path: string) => `${import.meta.env.BASE_URL}api/${path}`;
+
+async function studioFetch(path: string, init: RequestInit = {}): Promise<unknown> {
+  const response = await fetch(apiUrl(path), {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    ...init,
+    headers: {
+      accept: 'application/json',
+      'x-naiam-admin': '1',
+      ...(init.headers ?? {}),
     },
-    artworks: [
-      {
-        id: 'guardian',
-        title: 'El guardián de las tormentas',
-        technique: 'Pintura sobre papel',
-        year: '2026',
-        desc: 'El guardián que mira la tormenta de frente.',
-        price: 'USD 1.200',
-        img: 'studio-preview/el-guardian-de-las-tormentas.jpg',
-        status: 'published',
-        sold: false,
-        nftIntent: 'certificate',
-        nft: null,
-        note: '',
-        width: 1.4,
-        height: 0.99,
-      },
-      {
-        id: 'marea',
-        title: 'Marea de pensamientos',
-        technique: 'Óleo y acuarela sobre papel',
-        year: '2026',
-        desc: 'La marea como pensamiento que vuelve.',
-        price: 'USD 900',
-        img: 'studio-preview/marea-de-pensamientos.jpg',
-        status: 'published',
-        sold: false,
-        nftIntent: 'none',
-        nft: null,
-        note: '',
-        width: 1.4,
-        height: 0.95,
-      },
-      {
-        id: 'despertar',
-        title: 'El despertar de la tormenta',
-        technique: 'Técnica mixta sobre papel',
-        year: '2026',
-        desc: 'La tormenta despierta sobre el bosque.',
-        price: 'USD 850',
-        img: 'studio-preview/el-despertar-de-la-tormenta.jpg',
-        status: 'published',
-        sold: false,
-        nftIntent: 'certificate',
-        nft: null,
-        note: '',
-        width: 1.4,
-        height: 0.94,
-      },
-      {
-        id: 'ecos',
-        title: 'Ecos de la invasión',
-        technique: 'Técnica mixta sobre papel',
-        year: '2026',
-        desc: 'Ecos de una invasión que todavía resuena.',
-        price: '',
-        img: 'studio-preview/ecos-de-la-invasion.jpg',
-        status: 'published',
-        sold: false,
-        nftIntent: 'none',
-        nft: null,
-        note: '',
-        width: 1.4,
-        height: 0.83,
-      },
-    ],
-    requests: [
-      {
-        id: 'req-seed-edit',
-        type: 'artwork-edit',
-        artworkId: 'guardian',
-        status: 'review',
-        at: Date.now() - 86_400_000,
-        note: '',
-        payload: {
-          title: 'El guardián de las tormentas',
-          technique: 'Pintura sobre papel',
-          year: '2026',
-          desc: 'El guardián que mira la tormenta de frente.',
-          price: 'USD 1.350',
-          img: 'studio-preview/el-guardian-de-las-tormentas.jpg',
-          nftIntent: 'certificate',
-        },
-      },
-    ],
-  };
-}
-
-export function loadStudioState(): StudioState {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(STUDIO_STORE_KEY) ?? 'null') as StudioState | null;
-    if (parsed?.room && Array.isArray(parsed.artworks) && Array.isArray(parsed.requests)) return parsed;
-  } catch {
-    // Corrupt or blocked storage: fall back to the seed preview room.
+  });
+  const data: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message =
+      isRecord(data) && typeof data.error === 'string' && data.error
+        ? data.error
+        : `Studio API ${response.status}`;
+    throw new StudioApiError(response.status, message);
   }
-  return seed();
+  return data;
 }
 
-export function saveStudioState(state: StudioState): boolean {
-  try {
-    localStorage.setItem(STUDIO_STORE_KEY, JSON.stringify(state));
-    return true;
-  } catch {
-    return false;
-  }
+/** GET /api/studio — the session-scoped room, artworks and requests. */
+export async function fetchStudioState(): Promise<StudioRemote> {
+  const data = await studioFetch('studio');
+  if (!isRecord(data)) throw new StudioApiError(0, 'Studio API: respuesta inválida');
+  const role = data.role === 'platform' ? 'platform' : data.role === 'artist' ? 'artist' : null;
+  if (!role) throw new StudioApiError(0, 'Studio API: rol inválido');
+  return { role, state: parseStudioState(isRecord(data.state) ? data.state : data) };
 }
 
-/** Resolve a stored preview image path against the site base. */
+/** POST /api/studio/state — returns the authoritative state. */
+export async function saveStudioStateRemote(state: StudioState): Promise<StudioState> {
+  const data = await studioFetch('studio/state', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ state }),
+  });
+  if (!isRecord(data)) throw new StudioApiError(0, 'Studio API: respuesta inválida');
+  return parseStudioState(isRecord(data.state) ? data.state : data);
+}
+
+/** POST /api/studio/nft-acceptance — the recorded acceptance that gates minting. */
+export async function recordNftAcceptance(payload: NftAcceptancePayload): Promise<void> {
+  await studioFetch('studio/nft-acceptance', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+/** POST /api/auth/logout (CSRF header, same as the panel). */
+export async function logoutStudioSession(): Promise<void> {
+  await studioFetch('auth/logout', { method: 'POST' });
+}
+
+/** Resolve a stored studio image path against the site base. */
 export function studioImageUrl(img: string): string {
   if (!img) return '';
   if (/^(data:|blob:|https?:\/\/|\/)/.test(img)) return img;
   return import.meta.env.BASE_URL + img;
 }
 
-function parsePrice(price: string): { amount?: number; currency?: string } {
-  const match = price.trim().match(/^([A-Za-z]{3})\s*([\d.,]+)$/);
-  if (!match) return {};
-  const amount = Number(match[2].replace(/\./g, '').replace(',', '.'));
-  return Number.isFinite(amount) ? { amount, currency: match[1].toUpperCase() } : {};
+/* ---------- Defensive parsing of the server payload ---------- */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * The visitor catalog for the preview: published works only, exactly
- * like production. Drafts and works in review never hang for visitors;
- * they exist only inside studio mode.
- */
-export function previewCatalog(state: StudioState): { artists: ArtistRoom[]; artworks: Artwork[] } {
-  const artist: ArtistRoom = {
-    id: PREVIEW_ARTIST_ID,
-    name: { es: state.room.artist, en: state.room.artist },
-    bio: { es: state.room.bio, en: state.room.bio },
-    color: '#2ee6c8',
-    wall: '#26262f',
-    exhibitionTitle: state.room.title,
-    slug: 'el-despertar-ikira',
-    photo: state.room.photo ? studioImageUrl(state.room.photo) : undefined,
+function text(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function parseStudioState(data: Record<string, unknown>): StudioState {
+  const room = isRecord(data.room) ? data.room : {};
+  return {
+    room: {
+      // Only present when the server sent them, so an authoritative
+      // merge never erases a known id/slug with an absent field.
+      ...(typeof room.id === 'string' && room.id ? { id: room.id } : {}),
+      ...('slug' in room
+        ? { slug: typeof room.slug === 'string' && room.slug ? room.slug : null }
+        : {}),
+      title: text(room.title),
+      artist: text(room.artist),
+      bio: text(room.bio),
+      photo: text(room.photo),
+    },
+    artworks: Array.isArray(data.artworks)
+      ? data.artworks.filter(isRecord).map(parseArtwork).filter((artwork) => artwork.id)
+      : [],
+    requests: Array.isArray(data.requests)
+      ? data.requests.filter(isRecord).map(parseRequest).filter((request) => request.id)
+      : [],
   };
-  const artworks = state.artworks
-    .filter((artwork) => artwork.status === 'published')
-    .map((artwork): Artwork => {
-      const price = parsePrice(artwork.price);
-      return {
-        id: artwork.id,
-        artistId: PREVIEW_ARTIST_ID,
-        year: artwork.year || undefined,
-        image: studioImageUrl(artwork.img),
-        width: artwork.width || 1.3,
-        height: artwork.height || 0.95,
-        priceAmount: price.amount,
-        priceCurrency: price.currency,
-        isSold: artwork.sold,
-        texts: {
-          es: {
-            title: artwork.title,
-            author: state.room.artist,
-            technique: artwork.technique || undefined,
-            description: artwork.desc || undefined,
-          },
-          en: {
-            title: artwork.title,
-            author: state.room.artist,
-            technique: artwork.technique || undefined,
-            description: artwork.desc || undefined,
-          },
-        },
-      };
-    });
-  return { artists: [artist], artworks };
+}
+
+function parseArtwork(data: Record<string, unknown>): StudioArtwork {
+  const status: StudioArtworkStatus =
+    data.status === 'published' || data.status === 'review' || data.status === 'rejected'
+      ? data.status
+      : 'draft';
+  const nftIntent: NftIntent =
+    data.nftIntent === 'certificate' || data.nftIntent === 'license' ? data.nftIntent : 'none';
+  const nft = isRecord(data.nft)
+    ? {
+        model: text(data.nft.model),
+        chain: text(data.nft.chain),
+        tx: typeof data.nft.tx === 'string' ? data.nft.tx : null,
+        collection: typeof data.nft.collection === 'string' ? data.nft.collection : null,
+      }
+    : null;
+  return {
+    id: text(data.id),
+    title: text(data.title),
+    technique: text(data.technique),
+    year: typeof data.year === 'number' ? String(data.year) : text(data.year),
+    desc: text(data.desc),
+    price: text(data.price),
+    img: text(data.img),
+    status,
+    sold: data.sold === true,
+    nftIntent,
+    nft,
+    note: text(data.note),
+    width: numberOr(data.width, 1.3),
+    height: numberOr(data.height, 0.95),
+  };
+}
+
+function parseRequest(data: Record<string, unknown>): StudioRequest {
+  const type: StudioRequest['type'] =
+    data.type === 'artwork-edit' || data.type === 'room-edit' ? data.type : 'artwork-new';
+  const status: StudioRequestStatus =
+    data.status === 'approved' || data.status === 'rejected' || data.status === 'changes'
+      ? data.status
+      : 'review';
+  let payload: Record<string, string> | null = null;
+  if (isRecord(data.payload)) {
+    payload = {};
+    for (const [key, value] of Object.entries(data.payload)) {
+      if (typeof value === 'string') payload[key] = value;
+    }
+  }
+  return {
+    id: text(data.id),
+    type,
+    artworkId: typeof data.artworkId === 'string' && data.artworkId ? data.artworkId : null,
+    status,
+    at: numberOr(data.at, 0),
+    note: text(data.note),
+    seen: data.seen === true,
+    payload,
+  };
 }
