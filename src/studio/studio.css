@@ -155,3 +155,12 @@
   .vg-studio__toast { bottom:calc(7rem + env(safe-area-inset-bottom)); }
   .vg-studio__esc { display:none; }
 }
+
+/* Studio editing needs a free pointer for chips/dock: the visitor
+   "click to continue" hint would cover the room and the chips. */
+:has(> .vg-studio:not([hidden])) > .hint { display: none !important; }
+@media (max-width:700px) {
+  /* The extra Modo estudio button wraps the navbar on phones; keep
+     the minimap clear of the wrapped ES/EN row in preview only. */
+  :has(> .vg-preview-banner) > .hud { top: calc(8.6rem + var(--event-bar-height,0px) + env(safe-area-inset-top)); }
+}
