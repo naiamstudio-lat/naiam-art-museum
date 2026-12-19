@@ -103,6 +103,12 @@
 .vg-studio__btn:disabled { opacity:0.45; cursor:not-allowed; }
 .vg-studio__btnrow { display:flex; gap:10px; flex-wrap:wrap; }
 .vg-studio__btnrow .vg-studio__btn { flex:1; width:auto; }
+.vg-studio__imgbtns { display:flex; gap:10px; }
+.vg-studio__imgbtn { flex:1; min-width:0; min-height:54px; display:flex; align-items:center; justify-content:center; gap:8px; padding:0.8rem 0.6rem; border:1px solid var(--line); border-radius:14px; background:rgb(11 11 20 / 0.65); color:var(--ink); font-size:0.95rem; font-weight:800; text-align:center; cursor:pointer; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+.vg-studio__imgbtn svg { flex:none; }
+.vg-studio__imgbtn.primary { border:0; background:linear-gradient(90deg,#0f766e,#6d28d9); color:#fff; }
+.vg-studio__imgbtn:active { transform:scale(0.98); }
+.vg-studio__filehidden { position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; }
 .vg-studio__seg { display:flex; gap:7px; flex-wrap:wrap; margin-top:6px; }
 .vg-studio__seg button { border:1px solid #3a3a55; border-radius:999px; background:#0b0b14; color:var(--mut); padding:0.55rem 0.95rem; font-weight:700; font-size:0.88rem; }
 .vg-studio__seg button.on { border-color:var(--gold); color:#f0e2bc; background:rgb(201 169 89 / 0.12); }

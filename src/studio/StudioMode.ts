@@ -748,11 +748,31 @@ export class StudioMode {
     });
   }
 
+  /** Two big touch targets for adding an image: take a photo with the
+   *  phone camera (rear camera for artworks, front for the artist
+   *  photo) or pick an existing file. The capture attribute is the
+   *  iOS/Android-compatible way to open the camera straight from the
+   *  browser; on desktop it falls back to the normal file picker. */
+  private imagePickerHtml(inputId: string, capture: 'environment' | 'user' = 'environment'): string {
+    const es = language() === 'es';
+    const cameraIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
+    const galleryIcon = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>';
+    return `<div class="vg-studio__imgbtns">
+      <label class="vg-studio__imgbtn primary" for="${inputId}-camera">${cameraIcon}<span>${es ? 'Sacar foto' : 'Take photo'}</span></label>
+      <label class="vg-studio__imgbtn" for="${inputId}">${galleryIcon}<span>${es ? 'Elegir de galería' : 'Choose from gallery'}</span></label>
+      <input type="file" id="${inputId}-camera" accept="image/*" capture="${capture}" class="vg-studio__filehidden" aria-label="${es ? 'Sacar foto con la cámara' : 'Take a photo with the camera'}">
+      <input type="file" id="${inputId}" accept="image/*" class="vg-studio__filehidden" aria-label="${es ? 'Elegir imagen de la galería' : 'Choose an image from the gallery'}">
+    </div>`;
+  }
+
   private bindImageInput(inputId: string, onImage: (dataUrl: string) => void): void {
-    const input = this.overlayEl.querySelector<HTMLInputElement>(`#${inputId}`);
-    input?.addEventListener('change', () => {
-      const file = input.files?.[0];
-      if (!file) return;
+    // Both the gallery input and the camera input feed the same
+    // preview/review flow with the same size and format handling.
+    for (const id of [inputId, `${inputId}-camera`]) {
+      const input = this.overlayEl.querySelector<HTMLInputElement>(`#${id}`);
+      input?.addEventListener('change', () => {
+        const file = input.files?.[0];
+        if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
         const image = new Image();
@@ -766,8 +786,9 @@ export class StudioMode {
         };
         image.src = String(reader.result);
       };
-      reader.readAsDataURL(file);
-    });
+        reader.readAsDataURL(file);
+      });
+    }
   }
 
   private openCreate(): void {
@@ -785,8 +806,8 @@ export class StudioMode {
         <div class="vg-studio__artcol">
           ${this.frameHtml(artwork, this.formImg ? studioImageUrl(this.formImg) : '')}
           <div class="vg-studio__plaque"><b>${es ? 'Así se vería en tu sala' : 'How it would look in your room'}</b><span>${es ? 'Marco dorado · luz de sala' : 'Gold frame · gallery light'}</span></div>
-          <label class="vg-studio__label" for="vg-img-file" style="text-align:left">${es ? 'Imagen de la obra' : 'Artwork image'}</label>
-          <input type="file" id="vg-img-file" accept="image/*" style="width:100%;color:var(--mut)">
+          <span class="vg-studio__label" style="text-align:left">${es ? 'Imagen de la obra' : 'Artwork image'}</span>
+          ${this.imagePickerHtml('vg-img-file')}
         </div>
         <div class="vg-studio__formcol">
           <div class="vg-studio__eyebrow">${isNew ? (es ? 'Nueva obra' : 'New artwork') : (es ? 'Editar ficha' : 'Edit record')}</div>
@@ -1194,8 +1215,8 @@ export class StudioMode {
             ? `<img class="vg-studio__avatar" id="vg-room-photo" src="${esc(studioImageUrl(this.formImg))}" alt="">`
             : `<div class="vg-studio__plaque"><b>${es ? 'Sin foto' : 'No photo'}</b><span>${es ? 'La sala se muestra sin hueco ni placeholder' : 'The room shows no gap or placeholder'}</span></div>`}
           <div class="vg-studio__plaque"><b>${esc(room.artist)}</b><span>${es ? 'Sala' : 'Room'} ${esc(room.title)}</span></div>
-          <label class="vg-studio__label" for="vg-room-photo-file" style="text-align:left">${es ? 'Foto (opcional)' : 'Photo (optional)'}</label>
-          <input type="file" id="vg-room-photo-file" accept="image/*" style="width:100%;color:var(--mut)">
+          <span class="vg-studio__label" style="text-align:left">${es ? 'Foto (opcional)' : 'Photo (optional)'}</span>
+          ${this.imagePickerHtml('vg-room-photo-file', 'user')}
         </div>
         <div class="vg-studio__formcol">
           <div class="vg-studio__eyebrow">${es ? 'Editar sala' : 'Edit room'}</div>
